@@ -12,6 +12,7 @@ import {
   createHostChannelTransport,
   createHostClient,
 } from "@getpaseo/client/node";
+import { roleLabels } from "../shared/roles.ts";
 import type { Adapter } from "./engine.ts";
 import {
   agentTarget,
@@ -23,6 +24,18 @@ import {
 import { daemonHome, targetFor } from "./home.ts";
 import { descendants, treeDigest } from "./tree.ts";
 import { prompt } from "./prompts.ts";
+
+function agentTitle(g: Goal, t: Turn) {
+  // Use the saved attempt or review order so concurrent launches and retries keep their number.
+  const number =
+    t.role === "worker"
+      ? g.attempts.findIndex((a) => a.agent === t.agent) + 1
+      : t.role === "verifier"
+        ? g.reviews.findIndex((r) => r.id === t.id) + 1
+        : 0;
+  const role = roleLabels[t.role];
+  return `🎯 ${role}${number ? " " + number : ""} · ${g.id.slice(0, 8)}`;
+}
 
 async function receipt(ref: PaseoAgentHandle, id: string) {
   let page = await ref.timeline.refetch({ direction: "tail", limit: 50 });
@@ -376,7 +389,7 @@ export class Paseo implements Adapter {
       idempotencyKey: t.id,
       clientMessageId: t.id,
       prompt: text,
-      title: `Goal ${g.id.slice(0, 8)} · ${t.role}`,
+      title: agentTitle(g, t),
       metadata: { "ompaseo.goal": g.id, "ompaseo.role": t.role },
       config: {
         provider: g.config[t.role],

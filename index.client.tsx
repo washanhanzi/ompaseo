@@ -1,16 +1,39 @@
 import {
+  useAgent,
   useSubscription,
+  type PluginComposerPillItemProps,
   type PluginClientContext,
   type PluginScreenProps,
   type PluginSidebarItemProps,
 } from "@getpaseo/plugin/client";
-import { Icon, SidebarRow } from "@getpaseo/plugin/client/ui";
+import { ComposerPill, Icon, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { View, Text, ScrollView } from "react-native";
 import { Composer } from "./client/composer.tsx";
 import { GoalRow, resolved } from "./client/goal.tsx";
 import { row } from "./client/controls.tsx";
 import { inbox, type Board } from "./shared/inbox.ts";
+import { roleLabels } from "./shared/roles.ts";
+
+function GoalIndicator({ agentId, openScreen }: PluginComposerPillItemProps) {
+  const label = useAgent(agentId, ({ metadata }) => {
+    const goal = metadata["ompaseo.goal"];
+    const role = metadata["ompaseo.role"];
+    if (typeof goal !== "string" || !goal) return null;
+    if (role !== "coordinator" && role !== "worker" && role !== "verifier")
+      return null;
+    return roleLabels[role];
+  });
+  if (!label) return null;
+  return (
+    <ComposerPill
+      icon="Target"
+      label={`Goal inbox · ${label}`}
+      title={`${label} managed by Goal inbox. Open Goal inbox`}
+      onPress={() => openScreen({ screenId: "goals" })}
+    />
+  );
+}
 
 function Item({ currentScreen, openScreen }: PluginSidebarItemProps) {
   return (
@@ -124,5 +147,9 @@ export default function contribute(client: PluginClientContext) {
     title: "Goal inbox",
     Component: Item,
   });
-  return () => {};
+  return client.addComposerPillItem({
+    id: "goal-agent",
+    title: "Goal inbox",
+    Component: GoalIndicator,
+  });
 }
