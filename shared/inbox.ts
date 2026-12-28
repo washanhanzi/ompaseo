@@ -4,6 +4,24 @@ import { agentSelections, providerModel } from "./agents.ts";
 
 const text = z.string().trim().min(1).max(8000);
 const path = z.string().min(1).max(8000);
+const locationMode = z.enum(["directory", "worktree"]).default("directory");
+const draft = z.object({
+  request: z.string().max(8000).default(""),
+  cwd: path.optional(),
+  mode: locationMode,
+});
+export type Draft = z.infer<typeof draft>;
+export const goalDrafts = defineSettings({
+  id: "goal-drafts",
+  scope: "host",
+  version: 1,
+  schema: z.object({
+    home: text.optional(),
+    host: text.default("local"),
+    drafts: z.record(z.string(), draft).default({}),
+  }),
+});
+export type GoalDrafts = z.infer<typeof goalDrafts.schema>;
 const card = z.object({
   id: text,
   name: text,
@@ -62,7 +80,7 @@ export const dispatch = defineRpc({
     request: text,
     host: text,
     cwd: path,
-    mode: z.enum(["directory", "worktree"]).default("directory"),
+    mode: locationMode,
     agents: agentSelections.optional(),
   }),
   output: text,

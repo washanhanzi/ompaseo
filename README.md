@@ -1,6 +1,8 @@
 # Goal inbox for Paseo
 
-Open **Goal inbox** in the Paseo sidebar. Describe the outcome, choose an orchestrator and host, then select **Choose project directory**. Browse folders or paste an absolute path on that host and press Enter to open it. Select **Use directory** and check the path below the composer before dispatching. You can choose a folder that has never been opened in Paseo. Changing hosts clears the selection.
+Open **Goal inbox** in the Paseo sidebar. Describe the outcome, choose an orchestrator and host, then select **Choose project directory**. Browse folders or paste an absolute path on that host and press Enter to open it. Select **Use directory** and check the path below the composer before dispatching. You can choose a folder that has never been opened in Paseo.
+
+Goal inbox saves the unfinished goal text, project directory and **Existing folder** or **New worktree** choice on the daemon for each orchestrator and host. Reopening the inbox restores the last pair and its draft. Switching to another pair loads its own draft. A successful dispatch clears the text and keeps the folder and mode for the next goal. A failed dispatch preserves the draft. Other clients authorized on this daemon can read these drafts.
 
 Set **Provider**, **Model**, **Thinking level** and **Access** separately for **Coordinator**, **Workers** and **Verifier**. All workers on a goal share the Workers settings. The orchestrator supplies the starting models, and Paseo supplies the choices available on the selected host. Changing providers resets the model, thinking level and access for that role. Changing models resets the thinking level. Search long model lists by name or ID.
 

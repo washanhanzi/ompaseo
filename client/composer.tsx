@@ -1,10 +1,17 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
-import { dispatch, type Board } from "../shared/inbox.ts";
+import {
+  dispatch,
+  goalDrafts,
+  type Board,
+  type GoalDrafts,
+} from "../shared/inbox.ts";
 import { Button, Setting, row, wrap, type Colors } from "./controls.tsx";
 import { AgentSettings, useAgentSettings } from "./agent-settings.tsx";
+import { draftFor, draftRpc, draftWriter } from "./drafts.ts";
 import { DirectoryPicker } from "./directory-picker.tsx";
 
 const locations = [
@@ -12,24 +19,86 @@ const locations = [
   { mode: "worktree", label: "New worktree", icon: "GitBranch" },
 ] as const;
 
-export function Composer({
-  board,
-  c,
-  compact,
-  live,
-}: {
+type Props = {
   board: Board;
   c: Colors;
   compact: boolean;
   live: boolean;
+};
+
+export function Composer(props: Props) {
+  const read = useRpc(draftRpc.read);
+  const { data, error, dataUpdatedAt, refetch } = useQuery({
+    queryKey: ["ompaseo", "goal-drafts"],
+    queryFn: async () => {
+      const result = await read({});
+      if (result.status !== "ready") throw Error(result.error);
+      return {
+        values: goalDrafts.schema.parse(result.values),
+        revision: result.revision,
+      };
+    },
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+  });
+  if (error)
+    return (
+      <View style={row}>
+        <Text style={{ flex: 1, color: props.c.statusDanger }}>
+          Could not load your draft. {error.message}
+        </Text>
+        <Button
+          c={props.c}
+          compact={props.compact}
+          label="Retry"
+          onPress={() => void refetch()}
+        />
+      </View>
+    );
+  if (!data || !props.board.homes.length)
+    return (
+      <Text style={{ color: props.c.foregroundMuted }}>
+        Loading goal draft…
+      </Text>
+    );
+  return (
+    <DraftComposer
+      key={dataUpdatedAt}
+      {...props}
+      initial={data.values}
+      revision={data.revision}
+      reload={() => void refetch()}
+    />
+  );
+}
+
+function DraftComposer({
+  board,
+  c,
+  compact,
+  live,
+  initial,
+  revision,
+  reload,
+}: Props & {
+  initial: GoalDrafts;
+  revision: string;
+  reload: () => void;
 }) {
   const send = useRpc(dispatch);
-  const [home, select] = useState("");
-  const [host, choose] = useState("local");
-  const [cwd, setDirectory] = useState<string>();
-  const [mode, setMode] = useState<"directory" | "worktree">("directory");
+  const write = useRpc(draftRpc.write);
+  const [values, setValues] = useState(initial);
+  const [draftError, setDraftError] = useState("");
+  const [writer] = useState(() => draftWriter(revision, write, setDraftError));
+  useEffect(
+    () => () => {
+      void writer.flush();
+    },
+    [writer],
+  );
+  const { home, host } = values;
   const [picking, showPicker] = useState(false);
-  const [request, write] = useState("");
   const [error, fail] = useState("");
   const [saving, save] = useState(false);
   const [focused, focus] = useState(false);
@@ -37,6 +106,15 @@ export function Composer({
     ? board.homes.find((h) => h.name === home)
     : board.homes[0];
   const name = profile?.name ?? "";
+  const {
+    draft: { cwd, mode, request },
+    edit,
+  } = draftFor(values, name);
+  function change(next: GoalDrafts, typing = false) {
+    setValues(next);
+    writer.queue(next, typing);
+    fail("");
+  }
   const available = board.hosts.some((h) => h.host === host);
   const settings = useAgentSettings(host, cwd, profile, live && available);
   async function submit() {
@@ -52,7 +130,7 @@ export function Composer({
         mode,
         agents: settings.agents,
       });
-      write("");
+      change(edit({ request: "" }));
     } catch (e) {
       fail(String(e));
     } finally {
@@ -82,8 +160,7 @@ export function Composer({
             options={board.homes.map((h) => ({ id: h.name, label: h.name }))}
             onSelect={(next) => {
               if (next !== name) {
-                select(next);
-                fail("");
+                change({ ...values, home: next });
               }
             }}
           />
@@ -92,15 +169,12 @@ export function Composer({
             compact={compact}
             title="Host"
             icon="Monitor"
-            disabled={saving}
+            disabled={saving || !name}
             value={host}
             options={board.hosts.map((h) => ({ id: h.host, label: h.label }))}
             onSelect={(next) => {
               if (next !== host) {
-                choose(next);
-                setDirectory(undefined);
-                setMode("directory");
-                fail("");
+                change({ ...values, home: name, host: next });
               }
             }}
           />
@@ -118,11 +192,14 @@ export function Composer({
       >
         <TextInput
           accessibilityLabel="Goal"
-          editable={!saving}
+          editable={!saving && !!name}
           onFocus={() => focus(true)}
-          onBlur={() => focus(false)}
+          onBlur={() => {
+            focus(false);
+            void writer.flush();
+          }}
           value={request}
-          onChangeText={write}
+          onChangeText={(request) => change(edit({ request }), true)}
           multiline
           textAlignVertical="top"
           maxLength={8000}
@@ -167,8 +244,7 @@ export function Composer({
                   accessibilityState={{ checked: selected, disabled: saving }}
                   disabled={saving}
                   onPress={() => {
-                    setMode(location.mode);
-                    fail("");
+                    change(edit({ mode: location.mode }));
                   }}
                   style={({ pressed }) => ({
                     ...row,
@@ -212,7 +288,7 @@ export function Composer({
               c={c}
               icon="Folder"
               variant="picker"
-              disabled={!live || !available || saving}
+              disabled={!live || !available || !name || saving}
               label={
                 cwd?.split(/[\\/]/).pop() || cwd || "Choose project directory"
               }
@@ -259,6 +335,28 @@ export function Composer({
           {cwd}
         </Text>
       )}
+      {!!draftError && (
+        <View style={wrap}>
+          <Text style={{ color: c.statusDanger, flex: 1 }}>
+            Draft not saved. {draftError}
+          </Text>
+          <Button
+            c={c}
+            compact={compact}
+            label="Retry"
+            onPress={() => void writer.flush()}
+          />
+          <Button
+            c={c}
+            compact={compact}
+            label="Discard edits"
+            onPress={() => {
+              writer.discard();
+              reload();
+            }}
+          />
+        </View>
+      )}
       {!!error && <Text style={{ color: c.statusDanger }}>{error}</Text>}
       {picking && (
         <DirectoryPicker
@@ -268,9 +366,8 @@ export function Composer({
           c={c}
           compact={compact}
           onSelect={(choice) => {
-            setDirectory(choice);
+            change(edit({ cwd: choice }));
             showPicker(false);
-            fail("");
           }}
           close={() => showPicker(false)}
         />

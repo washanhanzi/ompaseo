@@ -6,6 +6,7 @@ import {
   inbox,
   control,
   dispatch,
+  goalDrafts,
   rolePreferences,
   type Board,
 } from "./shared/inbox.ts";
@@ -17,6 +18,7 @@ import { Paseo } from "./server/paseo.ts";
 
 export default function contribute(server: PluginServerContext) {
   server.registerSettings(rolePreferences);
+  server.registerSettings(goalDrafts);
   const configs = homes();
   const listeners = new Set<(data: Board) => Promise<void>>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
