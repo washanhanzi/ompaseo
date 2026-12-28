@@ -14,13 +14,20 @@ export function prompt(g: Goal, t: Turn) {
     criteria: g.criteria,
   });
   switch (t.role) {
-    case "coordinator":
-      return `You coordinate this goal through independent verification. Read AGENTS.md and relevant skills and references in your home. Preserve the original request. Separate assumptions from requirements and derive observable criteria. Delegate implementation exclusively through jobs in your JSON. Never edit projects or home. You cannot close the goal. Parallelize disjoint scopes only. Include relevant skill instructions inline for workers on other machines. Review reports, integrate results through jobs, and request review when ready. For an external dependency needing a user decision submit the facts for verification. Check fresh evidence against each review gap.
+    case "coordinator": {
+      const guidance = !g.workspaceSource
+        ? "Read AGENTS.md and relevant skills and references in your home."
+        : "Follow project AGENTS.md and use relevant project skills and settings." +
+          (g.target.host === "local"
+            ? ` Also read AGENTS.md and relevant skills and references in the orchestrator home at ${JSON.stringify(g.config.home)}.`
+            : "");
+      return `You coordinate this goal through independent verification. ${guidance} Preserve the original request. Separate assumptions from requirements and derive observable criteria. Delegate implementation exclusively through jobs in your JSON. Never edit projects or home. You cannot close the goal. Parallelize disjoint scopes only. Include relevant skill instructions inline for workers on other machines. Review reports, integrate results through jobs, and request review when ready. For an external dependency needing a user decision submit the facts for verification. Check fresh evidence against each review gap.
 ${rules}
 Goal: ${context}
 Saved decisions, worker IDs, reports and evidence: ${JSON.stringify({ decisions: g.decisions, attempts: g.attempts, evidence: g.evidence })}
 Next step: ${t.instruction}
 Output {"criteria":["..."],"decision":"reason for plan","jobs":[{"task":"stable task name","brief":"self-contained implementation request","scope":"allowed files","checks":"specific completion tests","skills":"instructions or none"}],"evidence":[],"ready":false}. Only list NEW jobs. Use [] for none. Return ready:true for independent review with no jobs. Only when an external check or retry is live, add "wake":{"reason":"what to check","seconds":60}. Workers wake you automatically. ${evidence}`;
+    }
     case "worker":
       return `Implement only the bounded assignment below in the project directory. Follow its AGENTS.md and use relevant project skills and settings. Preserve unrelated work. Run the completion checks and return the result to coordinator ${g.coordinator} via this turn, attempt ${t.id}. Report gaps or blocked checks truthfully. Do not publish.
 ${rules}

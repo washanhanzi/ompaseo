@@ -133,6 +133,9 @@ export type Goal = {
   request: string;
   config: Settings;
   target: Target;
+  // Older goals ran their coordinator separately, even with a target workspace ID.
+  workspaceSource?:
+    { kind: "directory"; path: string } | { kind: "worktree"; cwd: string };
   status: Status;
   revision: number;
   amendments: string[];
@@ -160,17 +163,28 @@ export type Goal = {
   stops: { host: string; agent: string }[];
 };
 
+export function agentTarget(g: Goal, role: Turn["role"]): Target {
+  if (role === "coordinator" && !g.workspaceSource)
+    return { host: "local", cwd: g.config.home };
+  return g.target;
+}
+
 export function newGoal(
   id: string,
   request: string,
   config: Settings,
   target: Target,
+  mode: "directory" | "worktree" = "directory",
 ): Goal {
   return {
     id,
     request,
     config,
     target,
+    workspaceSource:
+      mode === "worktree"
+        ? { kind: mode, cwd: target.cwd }
+        : { kind: mode, path: target.cwd },
     status: "QUEUED",
     revision: 1,
     amendments: [],
@@ -218,6 +232,7 @@ export type Event =
   | Control
   | { type: "observe"; now: number; view: Observation }
   | { type: "stop"; agent: string }
+  | { type: "workspace"; id: string; cwd: string }
   | { type: "ack"; id: string; workspaceId?: string };
 export type Effect =
   { type: "send"; turn: Turn } | { type: "stop"; host: string; agent: string };

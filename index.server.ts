@@ -21,7 +21,7 @@ export default function contribute(server: PluginServerContext) {
   const errors = new Map<string, string>();
   let closed = false;
   let hosts: Board["hosts"] = [{ host: "local", label: "This daemon" }];
-  const adapter = new Paseo(changed, stopped);
+  const adapter = new Paseo(changed, stopped, configs);
   const engine = new Engine(
     new Store(join(root, "state")),
     adapter,
@@ -42,6 +42,10 @@ export default function contribute(server: PluginServerContext) {
       hosts,
       goals: [...engine.goals.values()].reverse().map((g) => {
         const last = g.reviews.at(-1);
+        const projectPath =
+          g.workspaceSource?.kind === "worktree"
+            ? g.workspaceSource.cwd
+            : g.target.cwd;
         const active = new Set(g.active);
         for (const t of g.turns)
           if (t.phase === "queued" || t.phase === "sent")
@@ -59,7 +63,13 @@ export default function contribute(server: PluginServerContext) {
             g.target.cwd,
           project:
             g.target.workspaceName ??
-            (g.target.cwd.split(/[\\/]/).pop() || g.target.cwd),
+            (projectPath.split(/[\\/]/).pop() || projectPath),
+          workspace: g.target.workspaceId
+            ? {
+                workspaceId: g.target.workspaceId,
+                serverId: g.target.host === "local" ? undefined : g.target.host,
+              }
+            : undefined,
           remaining: g.budget,
           status: g.status,
           permission: !!g.permission,
@@ -162,10 +172,23 @@ export default function contribute(server: PluginServerContext) {
     const config = configs.find((c) => c.name === input.name);
     if (!config || !hosts.some((h) => h.host === input.host))
       throw Error("Unknown home or host");
-    const target = await adapter.withFiles(input.host, (files) =>
-      selectedTarget(files, input.host, input.cwd, configs),
-    );
-    const g = newGoal(randomUUID(), input.request, config, target);
+    const target = await adapter.withFiles(input.host, async (files) => {
+      const target = await selectedTarget(
+        files,
+        input.host,
+        input.cwd,
+        configs,
+      );
+      if (input.mode === "worktree") {
+        const checkout = await files.getCheckoutStatus(target.cwd);
+        if (!checkout.isGit)
+          throw Error(
+            "New worktree requires a Git repository. Choose a Git checkout or use Existing folder.",
+          );
+      }
+      return target;
+    });
+    const g = newGoal(randomUUID(), input.request, config, target, input.mode);
     engine.add(g);
     schedule(g.id);
     return g.id;

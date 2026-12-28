@@ -1,6 +1,7 @@
 import { prompt } from "./prompts.ts";
 import { createHash } from "node:crypto";
 import {
+  agentTarget,
   plan,
   report,
   verdict,
@@ -63,7 +64,7 @@ function queue(g: Goal, role: Turn["role"], instruction: string): Turn {
     agent: session ?? id,
     first: !session,
     phase: "queued",
-    host: role === "coordinator" ? "local" : g.target.host,
+    host: agentTarget(g, role).host,
     instruction,
     revision: g.revision,
   };
@@ -386,6 +387,10 @@ export function reduce(
       case "observe":
         if (g.status !== "PAUSED" && (g.status !== "BLOCKED" || g.permission))
           effects = reconcile(g, event.view, event.now);
+        break;
+      case "workspace":
+        g.target.workspaceId = event.id;
+        g.target.cwd = event.cwd;
         break;
       case "ack": {
         const turn = g.turns.find((t) => t.id === event.id);

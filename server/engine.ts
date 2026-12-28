@@ -14,6 +14,7 @@ import { reduce } from "./reduce.ts";
 import type { Goal, Observation, Turn, Control, Event } from "./model.ts";
 
 export interface Adapter {
+  createWorkspace(goal: Goal): Promise<{ id: string; cwd: string }>;
   observe(goal: Goal): Promise<Observation>;
   send(goal: Goal, turn: Turn): Promise<string | undefined>;
   stop(host: string, agent: string): Promise<void>;
@@ -119,6 +120,17 @@ export class Engine {
       (goal.status === "BLOCKED" && !goal.permission)
     )
       return;
+    // Persist the workspace ID before queueing any turn, including after a restart.
+    if (
+      goal.workspaceSource &&
+      !goal.target.workspaceId &&
+      goal.status !== "CANCELLED"
+    ) {
+      if (this.controls.has(id)) return;
+      const workspace = await this.adapter.createWorkspace(goal);
+      apply({ type: "workspace", ...workspace });
+      if (this.controls.has(id)) return;
+    }
     const view =
       goal.status === "CANCELLED"
         ? { agents: {}, active: [], tree: "" }

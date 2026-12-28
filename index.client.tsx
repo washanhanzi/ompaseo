@@ -26,6 +26,7 @@ function Item({ currentScreen, openScreen }: PluginSidebarItemProps) {
 function Screen({
   theme: { colors: c },
   layout: { compact },
+  navigation,
 }: PluginScreenProps) {
   const [board, setBoard] = useState<Board>({
     homes: [],
@@ -73,7 +74,13 @@ function Screen({
               </Text>
             </View>
             {goals.map((g) => (
-              <GoalRow key={g.id} goal={g} c={c} compact={compact} />
+              <GoalRow
+                key={g.id}
+                goal={g}
+                c={c}
+                compact={compact}
+                navigation={navigation}
+              />
             ))}
           </View>
         ) : null,

@@ -1,4 +1,4 @@
-import { useRpc } from "@getpaseo/plugin/client";
+import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
@@ -26,12 +26,15 @@ export function GoalRow({
   goal: g,
   c,
   compact,
+  navigation,
 }: {
   goal: Goal;
+  navigation: PluginScreenProps["navigation"];
   c: Colors;
   compact: boolean;
 }) {
   const change = useRpc(control);
+  const workspace = g.workspace;
   const [text, edit] = useState("");
   const [expanded, toggle] = useState(!resolved(g));
   const [confirm, ask] = useState(false);
@@ -168,6 +171,16 @@ export function GoalRow({
                   {e}
                 </Text>
               ))}
+            </View>
+          )}
+          {workspace && navigation && (
+            <View style={row}>
+              <Button
+                {...button}
+                icon="PanelTopOpen"
+                label="Open workspace"
+                onPress={() => navigation.openWorkspace(workspace)}
+              />
             </View>
           )}
           {!resolved(g) && (

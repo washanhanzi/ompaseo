@@ -1,9 +1,15 @@
 import { useRpc } from "@getpaseo/plugin/client";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
-import { Text, TextInput, View } from "react-native";
+import { Pressable, Text, TextInput, View } from "react-native";
 import { dispatch, type Board } from "../shared/inbox.ts";
 import { Button, Setting, row, wrap, type Colors } from "./controls.tsx";
 import { DirectoryPicker } from "./directory-picker.tsx";
+
+const locations = [
+  { mode: "directory", label: "Existing folder", icon: "FolderOpen" },
+  { mode: "worktree", label: "New worktree", icon: "GitBranch" },
+] as const;
 
 export function Composer({
   board,
@@ -20,6 +26,7 @@ export function Composer({
   const [home, select] = useState("");
   const [host, choose] = useState("local");
   const [cwd, setDirectory] = useState<string>();
+  const [mode, setMode] = useState<"directory" | "worktree">("directory");
   const [picking, showPicker] = useState(false);
   const [request, write] = useState("");
   const [error, fail] = useState("");
@@ -37,6 +44,7 @@ export function Composer({
         request,
         host,
         cwd,
+        mode,
       });
       write("");
     } catch (e) {
@@ -80,6 +88,7 @@ export function Composer({
               if (next !== host) {
                 choose(next);
                 setDirectory(undefined);
+                setMode("directory");
                 fail("");
               }
             }}
@@ -118,6 +127,59 @@ export function Composer({
           placeholderTextColor={c.foregroundMuted}
           placeholder="What should the team accomplish?"
         />
+        {cwd && (
+          <View
+            style={{
+              ...row,
+              alignSelf: "flex-start",
+              maxWidth: "100%",
+              gap: 2,
+              padding: 3,
+              borderRadius: 12,
+              backgroundColor: c.surface2,
+            }}
+          >
+            {locations.map((location) => {
+              const selected = location.mode === mode;
+              const color = selected ? c.foreground : c.foregroundMuted;
+              return (
+                <Pressable
+                  key={location.mode}
+                  accessibilityRole="radio"
+                  accessibilityLabel={location.label}
+                  accessibilityState={{ checked: selected, disabled: saving }}
+                  disabled={saving}
+                  onPress={() => {
+                    setMode(location.mode);
+                    fail("");
+                  }}
+                  style={({ pressed }) => ({
+                    ...row,
+                    flexShrink: 1,
+                    gap: 6,
+                    borderRadius: 9,
+                    minHeight: compact ? 44 : 32,
+                    paddingHorizontal: compact ? 8 : 12,
+                    backgroundColor:
+                      selected || pressed ? c.surface0 : c.surface2,
+                  })}
+                >
+                  <Icon name={location.icon} color={color} size={15} />
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      fontWeight: selected ? "600" : "400",
+                      color,
+                      flexShrink: 1,
+                    }}
+                  >
+                    {location.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        )}
         <View style={{ ...row, justifyContent: "space-between" }}>
           <View
             style={{

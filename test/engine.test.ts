@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine, Store, type Adapter } from "../server/engine.ts";
 import {
+  agentTarget,
   newGoal,
   settings,
   type Observation,
@@ -44,6 +45,9 @@ class Fake implements Adapter {
   stopped: string[] = [];
   view: Observation = { agents: {}, active: [], tree: "initial" };
   crash = false;
+  async createWorkspace(g: Goal) {
+    return { id: "workspace", cwd: g.target.cwd };
+  }
   async observe() {
     return structuredClone(this.view);
   }
@@ -68,7 +72,11 @@ class Fake implements Adapter {
   }
 }
 
-function setup(t: import("node:test").TestContext, maxTurns?: number) {
+function setup(
+  t: import("node:test").TestContext,
+  maxTurns?: number,
+  mode: "directory" | "worktree" = "directory",
+) {
   const dir = mkdtempSync(join(tmpdir(), "ompaseo-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const fake = new Fake();
@@ -81,6 +89,7 @@ function setup(t: import("node:test").TestContext, maxTurns?: number) {
       "greeting",
       settings.parse({ name: "test", home: dir, settleMs: 10, maxTurns }),
       { host: "srv_windows", cwd: "C:\\work" },
+      mode,
     ),
   );
   const tick = (control?: Control) => engine.run("g", control);
@@ -372,4 +381,60 @@ test("an over-budget batch never partially dispatches, including after restart",
   await tick();
   assert.equal(goal().status, "PAUSED");
   assert.equal(fake.sent.length, 1);
+});
+
+test("a restart after worktree creation keeps all roles on the new checkout and host", async (t) => {
+  const { fake, tick, goal, restart } = setup(t, undefined, "worktree");
+  const checkout = "C:\\worktrees\\goal";
+  const workspace = { id: "goal-workspace", cwd: checkout };
+  fake.createWorkspace = async () => workspace;
+  const observe = fake.observe;
+  fake.observe = async () => {
+    throw Error("crash before planning");
+  };
+  await assert.rejects(tick(), /crash before planning/);
+  restart();
+  fake.createWorkspace = async () => {
+    throw Error("duplicate worktree");
+  };
+  fake.observe = observe;
+  await tick();
+  fake.finish({ jobs: [task] });
+  await tick();
+  fake.finish({ summary: "done", evidence: [proof] });
+  await tick();
+  fake.finish({ ready: true });
+  await tick();
+  assert.deepEqual(
+    new Set(fake.sent.map((t) => t.role)),
+    new Set(["coordinator", "worker", "verifier"]),
+  );
+  for (const turn of fake.sent) {
+    assert.equal(turn.host, "srv_windows");
+    assert.deepEqual(agentTarget(goal(), turn.role), {
+      host: "srv_windows",
+      cwd: checkout,
+      workspaceId: workspace.id,
+    });
+  }
+});
+
+test("an old goal pinned to a workspace keeps its coordinator in the local home", async (t) => {
+  const { fake, tick, goal } = setup(t);
+  const saved = goal();
+  delete saved.workspaceSource;
+  saved.target.workspaceId = "existing";
+  fake.createWorkspace = async () => {
+    throw Error("unexpected migration");
+  };
+  await tick();
+  assert.equal(fake.sent[0].host, "local");
+  assert.deepEqual(agentTarget(goal(), "coordinator"), {
+    host: "local",
+    cwd: saved.config.home,
+  });
+  fake.finish({ jobs: [task] });
+  await tick();
+  assert.equal(fake.sent[1].host, "srv_windows");
+  assert.equal(agentTarget(goal(), "worker").workspaceId, "existing");
 });

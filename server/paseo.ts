@@ -13,8 +13,14 @@ import {
   createHostClient,
 } from "@getpaseo/client/node";
 import type { Adapter } from "./engine.ts";
-import type { Goal, Turn, Observation } from "./model.ts";
-import { daemonHome } from "./home.ts";
+import {
+  agentTarget,
+  type Goal,
+  type Turn,
+  type Observation,
+  type Settings,
+} from "./model.ts";
+import { daemonHome, targetFor } from "./home.ts";
 import { descendants, treeDigest } from "./tree.ts";
 import { prompt } from "./prompts.ts";
 
@@ -75,6 +81,7 @@ function running(a: PaseoAgent) {
 
 export class Paseo implements Adapter {
   private readonly connection;
+  private readonly configs: Settings[];
   private readonly local: PaseoApi;
   private readonly scopes = new Map<string, Promise<PaseoApi>>();
   private readonly changed: (id?: string) => void;
@@ -104,7 +111,12 @@ export class Paseo implements Adapter {
     });
   }
 
-  constructor(changed: (id?: string) => void, onStop: (agent: string) => void) {
+  constructor(
+    changed: (id?: string) => void,
+    onStop: (agent: string) => void,
+    configs: Settings[],
+  ) {
+    this.configs = configs;
     this.onStop = onStop;
     this.changed = changed;
     const pid = JSON.parse(readFileSync(join(daemonHome, "paseo.pid"), "utf8"));
@@ -195,6 +207,31 @@ export class Paseo implements Adapter {
     );
   }
 
+  async createWorkspace(g: Goal) {
+    if (!g.workspaceSource) throw Error("Missing goal workspace source");
+    const api = await this.scope(g.target.host);
+    const summary = g.request.replace(/\s+/g, " ").trim();
+    const workspace = await api.workspaces.create({
+      source: g.workspaceSource,
+      title: summary.length > 80 ? summary.slice(0, 79) + "…" : summary,
+      background: false,
+      metadata: { "ompaseo.goal": g.id },
+      idempotencyKey: g.id,
+    });
+    const cwd = workspace.directory;
+    if (
+      !cwd ||
+      workspace.metadata?.["ompaseo.goal"] !== g.id ||
+      (g.workspaceSource.kind === "directory"
+        ? cwd !== g.workspaceSource.path
+        : cwd === g.workspaceSource.cwd ||
+          workspace.current()?.workspaceKind !== "worktree") ||
+      targetFor({ host: g.target.host, cwd }, this.configs).cwd !== cwd
+    )
+      throw Error("Paseo returned an unexpected workspace for this goal.");
+    return { id: workspace.id, cwd };
+  }
+
   async observe(g: Goal): Promise<Observation> {
     const view: Observation = { agents: {}, active: [], tree: "" };
     try {
@@ -206,7 +243,10 @@ export class Paseo implements Adapter {
         if (info?.status !== "online")
           throw Error("Connected host " + (info?.status ?? "unavailable"));
       }
-      for (const host of new Set(["local", g.target.host])) {
+      for (const host of new Set([
+        g.target.host,
+        ...g.turns.map((t) => t.host),
+      ])) {
         const api = await this.scope(host);
         for (const row of await directory(api)) {
           if (rows.has(row.id) && rows.get(row.id)?.api !== api)
@@ -238,14 +278,12 @@ export class Paseo implements Adapter {
         }
         if (!entry) continue;
         const { row, api } = entry;
+        const target = owner && agentTarget(g, owner.role);
         if (
-          owner &&
+          target &&
           (row.metadata?.["ompaseo.goal"] !== g.id ||
-            (owner.role !== "coordinator" &&
-              g.target.workspaceId &&
-              row.workspaceId !== g.target.workspaceId) ||
-            row.cwd !==
-              (owner.role === "coordinator" ? g.config.home : g.target.cwd))
+            (target.workspaceId && row.workspaceId !== target.workspaceId) ||
+            row.cwd !== target.cwd)
         ) {
           view.stalled =
             "Unexpected agent identity or workspace. Inspect " + id;
@@ -361,16 +399,18 @@ export class Paseo implements Adapter {
         toolPolicy: { preapproved: [], unmatched: worker ? "ask" : "deny" },
       },
     };
-    const cwd = t.role === "coordinator" ? g.config.home : g.target.cwd;
-    // Only legacy goals are pinned to a specific Paseo workspace.
-    const workspace =
-      t.role !== "coordinator" && g.target.workspaceId
-        ? api.workspaces.ref(g.target.workspaceId)
-        : undefined;
+    const { cwd, workspaceId } = agentTarget(g, t.role);
+    const workspace = workspaceId ? api.workspaces.ref(workspaceId) : undefined;
     if (workspace) {
       const current = await workspace.refresh();
       if (!current || current.archivingAt || current.workspaceDirectory !== cwd)
-        throw Error("The selected workspace is unavailable or has moved.");
+        throw Error("The goal workspace is unavailable or has moved.");
+      if (current.setupStatus && current.setupStatus !== "completed")
+        throw Error(
+          "Workspace setup is " +
+            current.setupStatus +
+            ". Waiting for completion.",
+        );
     }
     const handle = workspace
       ? await workspace.agents.create(options)

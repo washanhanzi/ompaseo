@@ -10,6 +10,9 @@ const card = z.object({
   status: text,
   target: text,
   project: path,
+  workspace: z
+    .object({ workspaceId: text, serverId: text.optional() })
+    .optional(),
   reason: z.string(),
   active: z.array(z.string()),
   verdict: z.string(),
@@ -45,6 +48,7 @@ export const dispatch = defineRpc({
     request: text,
     host: text,
     cwd: path,
+    mode: z.enum(["directory", "worktree"]).default("directory"),
   }),
   output: text,
 });
