@@ -6,6 +6,7 @@ import {
   inbox,
   control,
   dispatch,
+  rolePreferences,
   type Board,
 } from "./shared/inbox.ts";
 import { Engine, Store } from "./server/engine.ts";
@@ -15,6 +16,7 @@ import { newGoal } from "./server/model.ts";
 import { Paseo } from "./server/paseo.ts";
 
 export default function contribute(server: PluginServerContext) {
+  server.registerSettings(rolePreferences);
   const configs = homes();
   const listeners = new Set<(data: Board) => Promise<void>>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -38,7 +40,12 @@ export default function contribute(server: PluginServerContext) {
 
   function board(): Board {
     return {
-      homes: configs.map((c) => c.name),
+      homes: configs.map(({ name, coordinator, worker, verifier }) => ({
+        name,
+        coordinator,
+        worker,
+        verifier,
+      })),
       hosts,
       goals: [...engine.goals.values()].reverse().map((g) => {
         const last = g.reviews.at(-1);
@@ -188,7 +195,15 @@ export default function contribute(server: PluginServerContext) {
       }
       return target;
     });
-    const g = newGoal(randomUUID(), input.request, config, target, input.mode);
+    const g = newGoal(
+      randomUUID(),
+      input.request,
+      config,
+      target,
+      input.mode,
+      input.agents,
+    );
+    g.agents = await adapter.resolveAgents(g);
     engine.add(g);
     schedule(g.id);
     return g.id;

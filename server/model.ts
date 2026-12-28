@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  providerModel,
+  type AgentSelections,
+  type Role,
+} from "../shared/agents.ts";
 
 const text = z.string().trim().min(1).max(8000);
 const evidence = z.object({
@@ -69,9 +74,9 @@ export type Evidence = z.infer<typeof evidence>;
 export const settings = z.object({
   name: text,
   home: text,
-  coordinator: text.default("codex/gpt-6.2-sol"),
-  worker: text.default("codex/gpt-6.2-sol"),
-  verifier: text.default("codex/gpt-6.2-sol"),
+  coordinator: providerModel.default("codex/gpt-6.2-sol"),
+  worker: providerModel.default("codex/gpt-6.2-sol"),
+  verifier: providerModel.default("codex/gpt-6.2-sol"),
   settleMs: z.number().int().nonnegative().default(5000),
   silentMs: z.number().int().positive().default(1800000),
   maxTurns: z.number().int().positive().default(40),
@@ -119,7 +124,7 @@ export type Review = {
 export type Turn = {
   id: string;
   agent: string;
-  role: "coordinator" | "worker" | "verifier";
+  role: Role;
   host: string;
   first: boolean;
   instruction: string;
@@ -132,6 +137,7 @@ export type Goal = {
   id: string;
   request: string;
   config: Settings;
+  agents?: AgentSelections;
   target: Target;
   // Older goals ran their coordinator separately, even with a target workspace ID.
   workspaceSource?:
@@ -175,11 +181,13 @@ export function newGoal(
   config: Settings,
   target: Target,
   mode: "directory" | "worktree" = "directory",
+  agents?: AgentSelections,
 ): Goal {
   return {
     id,
     request,
     config,
+    agents,
     target,
     workspaceSource:
       mode === "worktree"

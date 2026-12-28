@@ -32,9 +32,6 @@ export function homes() {
     .parse(JSON.parse(readFileSync(file, "utf8")));
   for (const config of entries) {
     if (!isAbsolute(config.home)) throw Error("Expected absolute home path");
-    for (const key of ["worker", "coordinator", "verifier"] as const)
-      if (!/^codex\/[^/]+$/.test(config[key]))
-        throw Error("Only Codex sandbox settings are supported");
     mkdirSync(join(config.home, "skills"), { recursive: true, mode: 0o700 });
     mkdirSync(join(config.home, "references"), {
       recursive: true,

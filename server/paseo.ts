@@ -13,6 +13,8 @@ import {
   createHostClient,
 } from "@getpaseo/client/node";
 import { roleLabels } from "../shared/roles.ts";
+import { agentProviders, teamSettings } from "../shared/agents.ts";
+import { launchConfig } from "./agents.ts";
 import type { Adapter } from "./engine.ts";
 import {
   agentTarget,
@@ -220,6 +222,18 @@ export class Paseo implements Adapter {
     );
   }
 
+  async resolveAgents(g: Goal) {
+    const api = await this.scope(g.target.host);
+    const catalog = await api.providers.waitForReady({ cwd: g.target.cwd });
+    const { agents, error } = teamSettings(
+      agentProviders(catalog.entries),
+      g.config,
+      g.agents,
+    );
+    if (error) throw Error(error);
+    return agents;
+  }
+
   async createWorkspace(g: Goal) {
     if (!g.workspaceSource) throw Error("Missing goal workspace source");
     const api = await this.scope(g.target.host);
@@ -382,7 +396,6 @@ export class Paseo implements Adapter {
       await ref.send(text, { messageId: t.id, activeTurnBehavior: "queue" });
       return g.turns.find((origin) => origin.id === t.agent)?.workspaceId;
     }
-    const worker = t.role === "worker";
     // Local parent attribution overrides cwd on 0.22.4. Link workers via goal and attempt IDs.
     const options: PaseoWorkspaceAgentCreateOptions = {
       agentId: t.agent,
@@ -391,26 +404,7 @@ export class Paseo implements Adapter {
       prompt: text,
       title: agentTitle(g, t),
       metadata: { "ompaseo.goal": g.id, "ompaseo.role": t.role },
-      config: {
-        provider: g.config[t.role],
-        options: {
-          sandbox_mode: worker ? "workspace-write" : "read-only",
-          approval_policy: worker ? "on-request" : "never",
-          ...(worker
-            ? {
-                sandbox_workspace_write: {
-                  network_access: false,
-                  writable_roots: [],
-                  exclude_slash_tmp: true,
-                  exclude_tmpdir_env_var: true,
-                },
-              }
-            : {}),
-          web_search: "disabled",
-          features: { multi_agent_v2: false },
-        },
-        toolPolicy: { preapproved: [], unmatched: worker ? "ask" : "deny" },
-      },
+      config: launchConfig(g, t.role),
     };
     const { cwd, workspaceId } = agentTarget(g, t.role);
     const workspace = workspaceId ? api.workspaces.ref(workspaceId) : undefined;

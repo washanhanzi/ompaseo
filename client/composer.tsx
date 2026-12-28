@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { dispatch, type Board } from "../shared/inbox.ts";
 import { Button, Setting, row, wrap, type Colors } from "./controls.tsx";
+import { AgentSettings, useAgentSettings } from "./agent-settings.tsx";
 import { DirectoryPicker } from "./directory-picker.tsx";
 
 const locations = [
@@ -32,10 +33,14 @@ export function Composer({
   const [error, fail] = useState("");
   const [saving, save] = useState(false);
   const [focused, focus] = useState(false);
-  const name = home || board.homes[0];
+  const profile = home
+    ? board.homes.find((h) => h.name === home)
+    : board.homes[0];
+  const name = profile?.name ?? "";
   const available = board.hosts.some((h) => h.host === host);
+  const settings = useAgentSettings(host, cwd, profile, live && available);
   async function submit() {
-    if (!cwd || !available || saving) return;
+    if (!cwd || !name || !available || saving || !settings.agents) return;
     save(true);
     fail("");
     try {
@@ -45,6 +50,7 @@ export function Composer({
         host,
         cwd,
         mode,
+        agents: settings.agents,
       });
       write("");
     } catch (e) {
@@ -73,8 +79,13 @@ export function Composer({
             icon="Bot"
             disabled={saving}
             value={name}
-            options={board.homes.map((h) => ({ id: h, label: h }))}
-            onSelect={select}
+            options={board.homes.map((h) => ({ id: h.name, label: h.name }))}
+            onSelect={(next) => {
+              if (next !== name) {
+                select(next);
+                fail("");
+              }
+            }}
           />
           <Setting
             c={c}
@@ -126,6 +137,12 @@ export function Composer({
           }}
           placeholderTextColor={c.foregroundMuted}
           placeholder="What should the team accomplish?"
+        />
+        <AgentSettings
+          settings={settings}
+          c={c}
+          compact={compact}
+          saving={saving}
         />
         {cwd && (
           <View
@@ -220,6 +237,7 @@ export function Composer({
                 saving ||
                 !available ||
                 !name ||
+                !settings.agents ||
                 !cwd ||
                 !request.trim()
               }

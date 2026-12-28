@@ -1,7 +1,12 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import { Icon, Modal } from "@getpaseo/plugin/client/ui";
+import {
+  Icon,
+  Modal,
+  ProviderIcon,
+  TextInput,
+} from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
-import { Pressable, Text } from "react-native";
+import { Pressable, Text, View } from "react-native";
 
 export type Colors = PluginScreenProps["theme"]["colors"];
 export const row = {
@@ -84,31 +89,59 @@ export function Button({
 export function Setting({
   c,
   title,
+  scope,
   icon,
   value,
   options,
+  providerIcons,
+  hostId,
   onSelect,
   compact,
   disabled,
 }: {
   c: Colors;
   title: string;
+  scope?: string;
   icon: string;
   value: string;
-  options: { id: string; label: string }[];
+  options: {
+    id: string;
+    label: string;
+    description?: string;
+    colorTier?: string;
+    icon?: string;
+  }[];
+  providerIcons?: boolean;
+  hostId?: string;
   onSelect: (id: string) => void;
   compact: boolean;
   disabled: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [query, search] = useState("");
+  const term = query.trim().toLowerCase();
+  const filtered = term
+    ? options.filter((o) => (o.label + " " + o.id).toLowerCase().includes(term))
+    : options;
   const name = options.find((o) => o.id === value)?.label ?? "Unavailable";
-  const canPick = options.length > 1 || !options.some((o) => o.id === value);
+  const canPick =
+    options.length > 1 ||
+    (options.length > 0 && !options.some((o) => o.id === value));
+  const drawIcon = (id: string, name: string) =>
+    providerIcons && id ? (
+      <ProviderIcon provider={id} hostId={hostId} size={16} />
+    ) : (
+      <Icon name={name} size={16} color={c.foregroundMuted} />
+    );
   return (
     <>
       <Pressable
         disabled={!canPick || disabled}
-        onPress={() => setOpen(true)}
-        accessibilityLabel={title + ", " + name}
+        onPress={() => {
+          search("");
+          setOpen(true);
+        }}
+        accessibilityLabel={[scope, title, name].filter(Boolean).join(", ")}
         accessibilityRole={canPick ? "button" : "text"}
         style={({ pressed }) => ({
           ...row,
@@ -118,7 +151,7 @@ export function Setting({
           opacity: pressed ? 0.65 : 1,
         })}
       >
-        <Icon name={icon} size={15} color={c.foregroundMuted} />
+        {drawIcon(value, icon)}
         <Text
           numberOfLines={1}
           style={{ color: c.foregroundMuted, fontSize: 14, flexShrink: 1 }}
@@ -132,11 +165,36 @@ export function Setting({
       {open && (
         <Modal
           open
-          title={"Choose " + title.toLowerCase()}
+          title={
+            scope ? scope + " · " + title : "Choose " + title.toLowerCase()
+          }
           onOpenChange={setOpen}
         >
           <Modal.Content contentContainerStyle={{ padding: 12, gap: 2 }}>
-            {options.map((o) => (
+            {options.length > 10 && (
+              <TextInput
+                placeholder={"Search " + title.toLowerCase() + "s"}
+                accessibilityLabel={"Search " + title.toLowerCase() + "s"}
+                placeholderTextColor={c.foregroundMuted}
+                style={{
+                  color: c.foreground,
+                  backgroundColor: c.surface1,
+                  padding: 12,
+                  borderRadius: 10,
+                  fontSize: 16,
+                }}
+                value={query}
+                onChangeText={search}
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+            )}
+            {!filtered.length && (
+              <Text style={{ color: c.foregroundMuted, padding: 12 }}>
+                No matches
+              </Text>
+            )}
+            {filtered.map((o) => (
               <Pressable
                 key={o.id}
                 accessibilityRole="button"
@@ -154,8 +212,24 @@ export function Setting({
                     pressed || o.id === value ? c.surface1 : c.surface0,
                 })}
               >
-                <Icon name={icon} size={16} color={c.foregroundMuted} />
-                <Text style={{ flex: 1, color: c.foreground }}>{o.label}</Text>
+                {drawIcon(o.id, o.icon ?? icon)}
+                <View style={{ flex: 1, gap: 4, paddingVertical: 8 }}>
+                  <Text
+                    style={{
+                      color:
+                        o.colorTier === "dangerous"
+                          ? c.statusWarning
+                          : c.foreground,
+                    }}
+                  >
+                    {o.label}
+                  </Text>
+                  {!!o.description && (
+                    <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>
+                      {o.description}
+                    </Text>
+                  )}
+                </View>
                 {o.id === value && (
                   <Icon name="Check" size={16} color={c.accent} />
                 )}
