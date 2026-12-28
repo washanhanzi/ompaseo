@@ -5,7 +5,7 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
-import { join, isAbsolute, sep, win32 } from "node:path";
+import { join, isAbsolute, posix, sep, win32 } from "node:path";
 import { homedir } from "node:os";
 import { z } from "zod";
 import { atomic } from "./engine.ts";
@@ -46,7 +46,7 @@ export function homes() {
         charter,
         "# " +
           config.name +
-          "\n\nRead relevant skills and references. Keep implementation in the target workspace.\n",
+          "\n\nRead relevant skills and references. Keep implementation in the project directory.\n",
       );
     config.home = realpathSync(config.home);
   }
@@ -57,13 +57,28 @@ export function homes() {
 
 export function targetFor(target: Target, configs: Settings[]): Target {
   if (target.host !== "local") {
-    if (!isAbsolute(target.cwd) && !win32.isAbsolute(target.cwd))
+    const paths = isAbsolute(target.cwd) ? posix : win32;
+    if (!paths.isAbsolute(target.cwd) || paths.parse(target.cwd).root === "\\")
       throw Error("Use an absolute path on the connected host");
-    return target;
+    const path = paths.normalize(target.cwd);
+    const cwd =
+      path !== paths.parse(path).root && path.endsWith(paths.sep)
+        ? path.slice(0, -1)
+        : path;
+    return { ...target, cwd };
   }
-  if (!isAbsolute(target.cwd) || !statSync(target.cwd).isDirectory())
-    throw Error("Choose an existing absolute target directory");
+  if (
+    !isAbsolute(target.cwd) ||
+    !statSync(target.cwd, { throwIfNoEntry: false })?.isDirectory()
+  )
+    throw Error("Choose an existing project directory using an absolute path");
   const cwd = realpathSync(target.cwd);
+  const restriction = directoryRestriction(cwd, configs);
+  if (restriction) throw Error(restriction);
+  return { ...target, cwd };
+}
+
+export function directoryRestriction(cwd: string, configs: Settings[]) {
   for (const home of [root, ...configs.map((c) => c.home)]) {
     if (
       cwd === home ||
@@ -71,11 +86,9 @@ export function targetFor(target: Target, configs: Settings[]): Target {
       cwd.startsWith(home + sep) ||
       home.startsWith(cwd + sep)
     )
-      throw Error(
-        "Target must be separate from orchestrator homes and storage",
-      );
+      return "Choose a project directory separate from orchestrator homes and storage.";
   }
-  return { ...target, cwd };
+  return null;
 }
 
 export function project(g: Goal) {

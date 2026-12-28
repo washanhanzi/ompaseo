@@ -1,12 +1,17 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   createPaseoApi,
   type PaseoApi,
   type PaseoAgentHandle,
+  type PaseoWorkspaceAgentCreateOptions,
   type PaseoAgent,
 } from "@getpaseo/client";
-import { createHostClient } from "@getpaseo/client/node";
+import {
+  createHostChannelTransport,
+  createHostClient,
+} from "@getpaseo/client/node";
 import type { Adapter } from "./engine.ts";
 import type { Goal, Turn, Observation } from "./model.ts";
 import { daemonHome } from "./home.ts";
@@ -156,6 +161,33 @@ export class Paseo implements Adapter {
     }
   }
 
+  // The high-level hosts.client API does not expose file explorer requests.
+  async withFiles<T>(
+    host: string,
+    read: (client: ReturnType<typeof createHostClient>) => Promise<T>,
+  ): Promise<T> {
+    await this.ready;
+    if (host === "local") return read(this.connection);
+    const clientId = randomUUID();
+    const client = createHostClient("ws://routed-host/ws", {
+      clientId,
+      clientType: "cli",
+      transportFactory: createHostChannelTransport(
+        this.connection,
+        host,
+        clientId,
+        null,
+      ),
+      reconnect: { enabled: false },
+    });
+    try {
+      await client.connect();
+      return await read(client);
+    } finally {
+      await client.close();
+    }
+  }
+
   async hosts() {
     await this.ready;
     return (await this.local.hosts.list()).hosts.flatMap((h) =>
@@ -209,6 +241,9 @@ export class Paseo implements Adapter {
         if (
           owner &&
           (row.metadata?.["ompaseo.goal"] !== g.id ||
+            (owner.role !== "coordinator" &&
+              g.target.workspaceId &&
+              row.workspaceId !== g.target.workspaceId) ||
             row.cwd !==
               (owner.role === "coordinator" ? g.config.home : g.target.cwd))
         ) {
@@ -298,13 +333,12 @@ export class Paseo implements Adapter {
     }
     const worker = t.role === "worker";
     // Local parent attribution overrides cwd on 0.22.4. Link workers via goal and attempt IDs.
-    const handle = await api.agents.create({
+    const options: PaseoWorkspaceAgentCreateOptions = {
       agentId: t.agent,
       idempotencyKey: t.id,
       clientMessageId: t.id,
       prompt: text,
       title: `Goal ${g.id.slice(0, 8)} · ${t.role}`,
-      cwd: t.role === "coordinator" ? g.config.home : g.target.cwd,
       metadata: { "ompaseo.goal": g.id, "ompaseo.role": t.role },
       config: {
         provider: g.config[t.role],
@@ -326,12 +360,27 @@ export class Paseo implements Adapter {
         },
         toolPolicy: { preapproved: [], unmatched: worker ? "ask" : "deny" },
       },
-    });
+    };
+    const cwd = t.role === "coordinator" ? g.config.home : g.target.cwd;
+    // Only legacy goals are pinned to a specific Paseo workspace.
+    const workspace =
+      t.role !== "coordinator" && g.target.workspaceId
+        ? api.workspaces.ref(g.target.workspaceId)
+        : undefined;
+    if (workspace) {
+      const current = await workspace.refresh();
+      if (!current || current.archivingAt || current.workspaceDirectory !== cwd)
+        throw Error("The selected workspace is unavailable or has moved.");
+    }
+    const handle = workspace
+      ? await workspace.agents.create(options)
+      : await api.agents.create({ ...options, cwd });
     if (t.host !== "local") this.watchRemote(handle);
     if (handle.id !== t.agent)
       throw Error("Host ignored caller-selected agent ID");
     if (
-      handle.cwd !== (t.role === "coordinator" ? g.config.home : g.target.cwd)
+      handle.cwd !== cwd ||
+      (workspace && handle.workspaceId !== workspace.id)
     )
       throw Error("Unexpected agent workspace");
     return handle.workspaceId ?? undefined;

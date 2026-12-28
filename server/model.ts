@@ -87,7 +87,12 @@ export type Status =
   | "PAUSED"
   | "DONE"
   | "CANCELLED";
-export type Target = { host: string; cwd: string };
+export type Target = {
+  host: string;
+  cwd: string;
+  workspaceId?: string;
+  workspaceName?: string;
+};
 export type Attempt = Job & {
   id: string;
   agent: string;

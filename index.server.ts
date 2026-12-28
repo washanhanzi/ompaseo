@@ -1,9 +1,16 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { inbox, control, dispatch, type Board } from "./shared/inbox.ts";
+import {
+  directories,
+  inbox,
+  control,
+  dispatch,
+  type Board,
+} from "./shared/inbox.ts";
 import { Engine, Store } from "./server/engine.ts";
-import { homes, project, root, targetFor } from "./server/home.ts";
+import { homes, project, root } from "./server/home.ts";
+import { browse, selectedTarget } from "./server/directories.ts";
 import { newGoal } from "./server/model.ts";
 import { Paseo } from "./server/paseo.ts";
 
@@ -45,7 +52,14 @@ export default function contribute(server: PluginServerContext) {
           id: g.id,
           name: g.config.name,
           request: g.request,
-          target: g.target.host + " · " + g.target.cwd,
+          target:
+            (hosts.find((h) => h.host === g.target.host)?.label ??
+              g.target.host) +
+            " · " +
+            g.target.cwd,
+          project:
+            g.target.workspaceName ??
+            (g.target.cwd.split(/[\\/]/).pop() || g.target.cwd),
           remaining: g.budget,
           status: g.status,
           permission: !!g.permission,
@@ -137,16 +151,21 @@ export default function contribute(server: PluginServerContext) {
       listeners.delete(push);
     };
   });
-  server.handle(dispatch, ({ name, request, host, cwd }) => {
-    const config = configs.find((c) => c.name === name);
-    if (!config || !hosts.some((h) => h.host === host))
-      throw Error("Unknown home or host");
-    const g = newGoal(
-      randomUUID(),
-      request,
-      config,
-      targetFor({ host, cwd }, configs),
+  server.handle(directories, async ({ host, cwd }) => {
+    if (!hosts.some((h) => h.host === host))
+      throw Error("Host unavailable. Choose another host.");
+    return adapter.withFiles(host, (files) =>
+      browse(files, host, cwd, configs),
     );
+  });
+  server.handle(dispatch, async (input) => {
+    const config = configs.find((c) => c.name === input.name);
+    if (!config || !hosts.some((h) => h.host === input.host))
+      throw Error("Unknown home or host");
+    const target = await adapter.withFiles(input.host, (files) =>
+      selectedTarget(files, input.host, input.cwd, configs),
+    );
+    const g = newGoal(randomUUID(), input.request, config, target);
     engine.add(g);
     schedule(g.id);
     return g.id;
