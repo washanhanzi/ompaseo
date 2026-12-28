@@ -1,0 +1,375 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Engine, Store, type Adapter } from "../server/engine.ts";
+import {
+  newGoal,
+  settings,
+  type Observation,
+  type Turn,
+  type Goal,
+  type Control,
+} from "../server/model.ts";
+
+const task = {
+  task: "build",
+  brief: "add greeting",
+  scope: "hello.txt",
+  checks: "inspect",
+  skills: "none",
+};
+const proof = {
+  criterion: "greeting",
+  path: "hello.txt",
+  revision: "r2",
+  check: "cat hello.txt",
+};
+const gap = {
+  criterion: "greeting",
+  evidence: "no file",
+  gap: "missing",
+  next_action: "create it",
+};
+const reject = { verdict: "REWORK", findings: [gap], question: null };
+const pass = {
+  verdict: "PASS",
+  findings: [{ criterion: "greeting", evidence: "hello.txt at r2" }],
+  question: null,
+};
+
+class Fake implements Adapter {
+  sent: Turn[] = [];
+  stopped: string[] = [];
+  view: Observation = { agents: {}, active: [], tree: "initial" };
+  crash = false;
+  async observe() {
+    return structuredClone(this.view);
+  }
+  async send(_: Goal, t: Turn) {
+    this.sent.push(t);
+    this.view.agents[t.id] = this.view.agents[t.agent] = {
+      delivered: true,
+      busy: true,
+    };
+    if (this.crash) throw Error("crash after dispatch");
+    return "workspace";
+  }
+  async stop(_: string, id: string) {
+    this.stopped.push(id);
+  }
+  finish(output?: unknown, t = this.sent.at(-1)!) {
+    this.view.agents[t.id] = this.view.agents[t.agent] = {
+      delivered: true,
+      busy: false,
+      output,
+    };
+  }
+}
+
+function setup(t: import("node:test").TestContext, maxTurns?: number) {
+  const dir = mkdtempSync(join(tmpdir(), "ompaseo-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fake = new Fake();
+  let time = 0;
+  const start = () => new Engine(new Store(dir), fake, () => time);
+  let engine = start();
+  engine.add(
+    newGoal(
+      "g",
+      "greeting",
+      settings.parse({ name: "test", home: dir, settleMs: 10, maxTurns }),
+      { host: "srv_windows", cwd: "C:\\work" },
+    ),
+  );
+  const tick = (control?: Control) => engine.run("g", control);
+  const settle = async () => {
+    await tick();
+    time += 11;
+    await tick();
+  };
+  return {
+    fake,
+    tick,
+    settle,
+    advance: (ms: number) => {
+      time += ms;
+    },
+    restart: () => {
+      engine = start();
+    },
+    goal: () => engine.goals.get("g")!,
+  };
+}
+
+test("quiet coordinator gets rework, reuses session, fixes gap and passes a fresh review", async (t) => {
+  const { fake, tick, settle, goal, restart } = setup(t);
+  await tick();
+  fake.finish({ jobs: [task] });
+  await tick();
+  fake.finish({ summary: "done", evidence: [] });
+  await tick();
+  assert.match(fake.sent.at(-1)!.instruction, /done/);
+  fake.finish();
+  await settle();
+  assert.equal(goal().status, "VERIFYING");
+  fake.finish(reject);
+  restart();
+  await tick();
+  assert.match(fake.sent.at(-1)!.instruction, /create it/);
+  fake.finish({ jobs: [task] });
+  await tick();
+  fake.finish({ summary: "fixed", evidence: [proof] });
+  await tick();
+  fake.finish({ ready: true });
+  await tick();
+  fake.finish(pass);
+  await tick();
+  assert.equal(goal().status, "DONE");
+  assert.deepEqual(
+    fake.sent.map((x) => x.role),
+    [
+      "coordinator",
+      "worker",
+      "coordinator",
+      "verifier",
+      "coordinator",
+      "worker",
+      "coordinator",
+      "verifier",
+    ],
+  );
+  assert.equal(
+    new Set(
+      fake.sent.filter((x) => x.role === "coordinator").map((x) => x.agent),
+    ).size,
+    1,
+  );
+  assert.notEqual(fake.sent[3].agent, fake.sent[7].agent);
+  assert.equal(goal().reviews[0].snapshot.evidence.length, 0);
+});
+
+test("lost worker receipt, offline restart and concurrent callbacks never dispatch a duplicate", async (t) => {
+  const { fake, tick, restart, goal, settle } = setup(t);
+  await tick();
+  fake.finish({ jobs: [task] });
+  fake.crash = true;
+  await assert.rejects(tick(), /crash/);
+  fake.crash = false;
+  restart();
+  fake.view.unknown = "offline";
+  await settle();
+  assert.equal(goal().attempts[0].status, "unknown");
+  fake.view.unknown = undefined;
+  await Promise.all([tick(), tick(), tick()]);
+  assert.equal(goal().attempts[0].status, "running");
+  assert.equal(fake.sent.length, 2);
+  fake.finish({ summary: "finished", evidence: [] });
+  await Promise.all([tick(), tick()]);
+  assert.equal(fake.sent.length, 3);
+});
+
+test("a live grandchild and future check defer empty-plan review, due check wakes once", async (t) => {
+  const { fake, tick, settle, advance } = setup(t);
+  await tick();
+  fake.finish({ wake: { reason: "CI", seconds: 1 } });
+  await settle();
+  assert.equal(fake.sent.length, 1);
+  advance(1000);
+  await tick();
+  await tick();
+  assert.match(fake.sent[1].instruction, /CI/);
+  fake.finish();
+  fake.view.active = ["grandchild"];
+  await settle();
+  assert.equal(fake.sent.length, 2);
+  fake.view.active = [];
+  await settle();
+  assert.equal(fake.sent[2].role, "verifier");
+});
+
+test("identical rework reuses findings, then pauses even across restart", async (t) => {
+  const { fake, tick, settle, goal, restart } = setup(t);
+  await tick();
+  fake.finish();
+  await settle();
+  fake.finish(reject);
+  await tick();
+  for (let i = 0; i < 2; i++) {
+    fake.finish({ decision: "chatter " + i });
+    restart();
+    await settle();
+  }
+  assert.equal(goal().status, "PAUSED");
+  assert.equal(goal().reviews.length, 1);
+  assert.equal(goal().stalls, 2);
+});
+
+for (const mode of ["amend", "pause", "cancel", "edit", "work"] as const)
+  test("a PASS cannot close a goal after " + mode, async (t) => {
+    const { fake, tick, goal, settle, restart } = setup(t);
+    await tick();
+    fake.finish({ evidence: [proof] });
+    await settle();
+    fake.finish(pass);
+    if (mode === "edit") fake.view.tree = "modified";
+    else if (mode === "work") fake.view.active = ["new worker"];
+    else if (mode === "amend")
+      await tick({ type: "amend", text: "new requirement" });
+    else await tick({ type: mode });
+    restart();
+    await tick();
+    assert.notEqual(goal().status, "DONE");
+    assert.ok(goal().reviews[0].invalid);
+    if (mode === "cancel") assert.ok(fake.stopped.includes(fake.sent[1].agent));
+  });
+
+test("invalid or unevidenced PASS retries, concrete blocker waits for an answer", async (t) => {
+  const { fake, tick, goal, settle } = setup(t);
+  await tick();
+  fake.finish();
+  await settle();
+  for (const output of [undefined, pass]) {
+    fake.finish(output);
+    await tick();
+    await settle();
+    assert.equal(goal().status, "VERIFYING");
+  }
+  fake.finish({
+    verdict: "NEEDS_USER",
+    findings: [gap],
+    question: "Which account?",
+    dependency: "signing account",
+    why_blocked: "Owner access required",
+  });
+  await settle();
+  assert.equal(goal().status, "BLOCKED");
+  await tick({ type: "answer", text: "Use staging" });
+  assert.match(fake.sent.at(-1)!.instruction, /Use staging/);
+});
+
+test("a lost coordinator is reconstructed with live worker references", async (t) => {
+  const { fake, tick, goal } = setup(t);
+  await tick();
+  fake.finish({ jobs: [task] });
+  await tick();
+  delete fake.view.agents[fake.sent[0].agent];
+  await tick();
+  assert.notEqual(goal().coordinator, fake.sent[0].agent);
+  assert.equal(goal().attempts[0].agent, fake.sent[1].agent);
+  assert.equal(fake.sent.at(-1)!.role, "coordinator");
+});
+
+test("user stop and silent runtime suppress starts until explicitly resumed", async (t) => {
+  const { fake, tick, goal, settle } = setup(t);
+  await tick();
+  fake.view.agents[fake.sent[0].agent].stopped = true;
+  await settle();
+  assert.equal(goal().status, "PAUSED");
+  assert.equal(fake.sent.length, 1);
+  fake.finish();
+  await tick({ type: "resume" });
+  assert.equal(fake.sent.length, 2);
+  fake.view.stalled = "No activity on second probe";
+  await settle();
+  assert.equal(goal().status, "PAUSED");
+});
+
+test("permission requests wait for resolution before waking a coordinator", async (t) => {
+  const { fake, tick, settle, goal } = setup(t);
+  await tick();
+  fake.finish();
+  fake.view.permission = "Approve operation in worker?";
+  await settle();
+  assert.equal(goal().status, "BLOCKED");
+  fake.view.permission = undefined;
+  await tick();
+  assert.equal(fake.sent.length, 2);
+  assert.match(fake.sent[1].instruction, /Permission/);
+});
+
+test("mixed reviews forward only actionable gaps and contradictory PASS cannot close", async (t) => {
+  const { fake, tick, goal, settle } = setup(t);
+  await tick();
+  fake.finish({ evidence: [proof] });
+  await settle();
+  fake.finish({ ...pass, findings: [gap] });
+  await tick();
+  assert.notEqual(goal().status, "DONE");
+  await settle();
+  fake.finish({
+    ...reject,
+    findings: [
+      {
+        criterion: "other",
+        evidence: "already satisfied",
+        gap: null,
+        next_action: null,
+      },
+      gap,
+    ],
+  });
+  await tick();
+  assert.equal(fake.sent.at(-1)!.role, "coordinator");
+  assert.doesNotMatch(fake.sent.at(-1)!.instruction, /already satisfied/);
+  assert.match(fake.sent.at(-1)!.instruction, /create it/);
+});
+
+test("a crash after a coordinator wake is recovered using its message ID", async (t) => {
+  const { fake, tick, restart } = setup(t);
+  await tick();
+  fake.finish({ jobs: [task] });
+  await tick();
+  fake.finish({ summary: "ok", evidence: [proof] });
+  fake.crash = true;
+  await assert.rejects(tick(), /crash/);
+  fake.crash = false;
+  restart();
+  await tick();
+  fake.finish({ ready: true });
+  await tick();
+  assert.deepEqual(
+    fake.sent.map((t) => t.role),
+    ["coordinator", "worker", "coordinator", "verifier"],
+  );
+});
+
+test("an amendment supersedes an in-flight plan before it can launch obsolete jobs", async (t) => {
+  const { fake, tick } = setup(t);
+  await tick();
+  await tick({ type: "amend", text: "Do not implement, investigate only" });
+  fake.finish({ jobs: [task] });
+  await tick();
+  assert.equal(fake.sent[1].role, "coordinator");
+  assert.match(fake.sent[1].instruction, /investigate only/);
+});
+
+test("pause requested while observing prevents a new launch", async (t) => {
+  const { fake, tick, goal } = setup(t);
+  const start = Promise.withResolvers<void>();
+  const done = Promise.withResolvers<void>();
+  fake.observe = async () => {
+    start.resolve();
+    await done.promise;
+    return fake.view;
+  };
+  const live = tick();
+  await start.promise;
+  const pause = tick({ type: "pause" });
+  done.resolve();
+  await Promise.all([pause, live]);
+  assert.equal(goal().status, "PAUSED");
+  assert.equal(fake.sent.length, 0);
+});
+
+test("an over-budget batch never partially dispatches, including after restart", async (t) => {
+  const { fake, tick, goal, restart } = setup(t, 2);
+  await tick();
+  fake.finish({ jobs: [task, { ...task, task: "docs" }] });
+  await tick();
+  restart();
+  await tick();
+  assert.equal(goal().status, "PAUSED");
+  assert.equal(fake.sent.length, 1);
+});

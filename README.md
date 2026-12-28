@@ -1,0 +1,73 @@
+# Goal inbox for Paseo
+
+Open **Goal inbox** in the Paseo sidebar. Choose an orchestrator and a host, enter the absolute directory of an existing workspace or worktree on that host, and describe the desired outcome. You can close the app after dispatch. Keep the Linux daemon running.
+
+The coordinator plans work, the daemon launches workers and collects their reports, and a fresh verifier inspects the result. Only a validated PASS can close a goal. Each card shows the current activity, verdict and evidence. Answer a blocker in the card or resolve a pending provider permission in the named agent. Use **Amend** to change a goal. Direct edits to the files in the home do not change goal state.
+
+**Pause** prevents new starts. An already running turn may finish. **Resume** replenishes the turn budget and reconciles before dispatching. **Cancel** is terminal and requests cancellation of outstanding owned turns. Failed stop requests remain on disk for retry.
+
+## Setup
+
+Use a trusted single-owner Linux daemon with plugins enabled, Paseo 0.22.4 or later, an authenticated Codex provider and Node 22.18+ for development. This local plugin runs unsandboxed with the daemon owner's privileges. Only allow trusted users to access the inbox and dispatch goals. Use dedicated target directories.
+
+```sh
+npm ci
+npm run typecheck
+npm test
+paseo plugin install "$PWD"
+paseo plugin ls ompaseo
+```
+
+After edits, typecheck and run `paseo plugin reload ompaseo`. Inspect failures with `paseo plugin logs ompaseo`. Keep this checkout in place. No registry, extra coordination service or profile parameter is required.
+
+The plugin creates `$PASEO_HOME/ompaseo/homes.json` on first load. The default daemon home is `~/.paseo`. Each entry needs a unique name and an absolute home path on the Linux daemon. Edit the array and reload to configure future goals. Existing goals retain their saved configuration. Choose installed provider/model strings on the appropriate machines. This slice accepts Codex models because the adapter configures Codex sandbox options explicitly.
+
+```json
+[
+  {
+    "name": "Personal",
+    "home": "/home/frank/.paseo/ompaseo/personal",
+    "coordinator": "codex/gpt-6.2-sol",
+    "worker": "codex/gpt-6.2-sol",
+    "verifier": "codex/gpt-6.2-sol",
+    "settleMs": 5000,
+    "silentMs": 1800000,
+    "maxTurns": 40,
+    "maxStalls": 2
+  }
+]
+```
+
+Keep standing instructions in `AGENTS.md`, reusable skills under `skills/` and documents under `references/`. Each goal has a new coordinator conversation in that home. The daemon mirrors the brief, criteria and evidence index into `goals/<id>/{brief,criteria,evidence}.json`. Keep homes separate from targets. The plugin rejects local directory overlap after resolving symlinks. The authoritative records live in `$PASEO_HOME/ompaseo/state/<id>.json`. Back them up as private data. They contain prompts, decisions, worker reports, evidence and verdicts. The plugin does not prune history automatically.
+
+## How the loop works
+
+- `server/reduce.ts` makes the decisions. It accepts controls, observations, delivery acknowledgements and stop receipts. A goal, an attempt and an agent turn have separate lifetimes. The coordinator can request jobs, criteria, a timed check, or review. Workers can only report evidence. Each role returns a final JSON object validated with Zod.
+- `server/engine.ts` serializes each goal and saves state via a synced temporary file and atomic rename before sending. The pending turn includes the prompt and deterministic agent and message IDs. Recovery looks for the agent, queued message and paginated timeline receipt before replay. Creates reuse the idempotency key. Resumes reuse the message ID. A control arriving during observation takes priority. Run one plugin instance per daemon.
+- `index.server.ts` owns scheduling. Local turn hooks, agent directory subscriptions, remote streams, host changes, startup and a 30-second recovery timer request reconciliation. Client subscriptions only display state. Ordinary polls make no model calls. A lost coordinator is rebuilt with the original brief, amendments, decisions, evidence, reports and worker IDs.
+- The reducer delivers pending reports together to an idle coordinator. It checks live descendants, background work, queues and scheduled wakes before review. An idle tree with unfinished work or an empty plan qualifies after settling. Explicit readiness skips the delay. Active work still wins. After prolonged silence a second timeline probe checks for movement before pausing.
+- Every review has a fresh agent ID and frozen snapshot. The key includes goal, criteria and evidence revisions, latest task outcomes and the observed workspace digest. Agent IDs, clocks, chat and review activity are excluded. The adapter only accepts the response associated with the review's own message. PASS requires a finding and indexed evidence for every criterion. The verifier must independently compare those criteria to the original request.
+- REWORK returns specific gaps to the same coordinator. An unchanged snapshot reuses the findings. Two consecutive returns without new evidence or changed local files pause by default. Three malformed or missing verdicts pause after fresh retries. NEEDS_USER must include a question, dependency, reason and concrete next action. Pausing, cancelling, amendments, new activity and changed snapshots invalidate pending reviews.
+
+## Design choices and limits
+
+1. The installed 0.22.4 plugin types expose the SDK in handlers and hooks. The background loop uses the public Node client over the local owner socket recorded in `paseo.pid`. This transport depends on the daemon's local PID-file format. The release has no general plugin transaction store. Private JSON files let a single daemon process persist its outbox and state together.
+2. A goal uses one target host and directory. The coordinator stays on Linux. Workers and verifiers start directly in the target directory, including on a connected host. In a live 0.22.4 test, passing a local SDK parent caused the worker to inherit the coordinator's home and represented its prompt as an agent message. The plugin records parentage itself and uses independent SDK creations. Paseo's native subagent track will not show those links. The daemon also traverses visible parent labels for other descendants on the two observed hosts.
+3. Use `paseo host ls` to check daemon registrations. Connections configured only in a mobile or desktop app do not populate this list. Remote calls use `hosts.client(serverId)` and pass the destination path, including Windows drive paths. A missing connection suspends decisions. The verifier runs on the same host as the artifacts. Remote evidence and relevant instructions cross hosts as prompt and result text. A remote stop uses archive for running agents because the routed high-level API lacks a turn-cancel method. A stop event missed while disconnected may be indistinguishable from an ordinary idle turn. Use inbox controls for durable pause and cancellation.
+4. Local review checks hash file contents, paths, modes and symlink targets, skipping `.git`, `node_modules`, `.venv`, `target` and `__pycache__`. Large directories can slow reconciliation. The snapshot freezes the evidence index. The verifier reads the live filesystem. On remote hosts independent inspection and reported revisions replace the local digest. Out-of-band remote edits and edits to skipped paths can escape automatic invalidation. Use **Amend** to record such changes before accepting review.
+5. Codex runs the coordinator and verifier read-only with approval escalation disabled and unmatched permission requests denied. Workers use workspace-write, restricted temporary roots, network disabled in the sandbox and on-request approvals. Web search and Codex multi-agent v2 are disabled. Paseo tool policy covers only requests the provider forwards. Provider-native integrations and already authorized MCP tools are outside that guarantee. The worker scope and ban on verifier delegation also rely on instructions. Use isolated provider accounts without privileged integrations for untrusted work. The plugin cannot enforce per-file authorization or prohibit every external side effect.
+6. The coordinator supplies the plan and copies relevant skill instructions into worker briefs. It must represent external CI checks and retries with a named timed wake. There is no direct CI integration or arbitrary process monitor. Explicit provider permission requests block immediately. Other dependencies require verifier confirmation and a user answer. The budget counts turns across roles. Token use and cost are uncapped.
+
+## Reproduce the review path
+
+Use a new empty target directory and dispatch this integration goal. It consumes real provider turns.
+
+> Deliver hello.txt with exactly HELLO followed by one newline, and proof.txt with the actual byte comparison command and outcome. Use two criteria, “greeting” and “proof”. First delegate only hello.txt. After the worker reports, end the coordinator turn with no jobs, no wake and ready false. Leave proof.txt absent for independent review. On REWORK, delegate the missing proof to a new worker, index evidence for both criteria and request verification. Do not commit or publish.
+
+The expected sequence is a reported greeting, quiet coordinator, REWORK for missing proof, a second worker, and a fresh PASS. The deterministic tests exercise this path without a provider. They also cover crash recovery, duplicate events, disconnection, stale verdicts, budgets, blockers, user controls and nested work.
+
+## References
+
+The design draws on [FirstMate](https://paseo.sh/plugins/gpambrozio/firstmate) for persistent homes, Follow-up's [agent instructions](https://github.com/tomgrin10/paseo-follow-up/blob/main/shared/agent-text.mjs), [task nudges](https://github.com/tomgrin10/paseo-follow-up/blob/main/shared/task-nudges.ts) and [send decisions](https://github.com/tomgrin10/paseo-follow-up/blob/main/shared/send-decision.ts) for quiet periods, and [Orca](https://github.com/stablyai/orca/blob/main/src/cli/skills/guides/orchestration.md) for self-contained assignments. Paperclip's [watchdog](https://github.com/paperclipai/paperclip/blob/master/doc/TASK-WATCHDOG.md) and [mandate](https://github.com/paperclipai/paperclip/blob/master/packages/adapter-utils/src/server-utils.ts) informed stopped-tree review. Here the verifier can only return findings.
+
+For Paseo contracts see [Handoff](https://github.com/getpaseo/paseo/blob/main/skills/paseo-handoff/SKILL.md), [Advisor](https://github.com/getpaseo/paseo/blob/main/skills/paseo-advisor/SKILL.md), [plugin authoring](https://github.com/getpaseo/paseo/blob/main/skills/paseo-plugin/SKILL.md), [hooks](https://paseo.sh/docs/reference/plugins#hooks), the [SDK](https://paseo.sh/docs/reference/sdk) and [connected hosts](https://paseo.sh/docs/server/connected-hosts). Check the installed package types when the website describes a newer release.

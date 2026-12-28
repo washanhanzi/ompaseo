@@ -1,0 +1,357 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  createPaseoApi,
+  type PaseoApi,
+  type PaseoAgentHandle,
+  type PaseoAgent,
+} from "@getpaseo/client";
+import { createHostClient } from "@getpaseo/client/node";
+import type { Adapter } from "./engine.ts";
+import type { Goal, Turn, Observation } from "./model.ts";
+import { daemonHome } from "./home.ts";
+import { descendants, treeDigest } from "./tree.ts";
+import { prompt } from "./prompts.ts";
+
+async function receipt(ref: PaseoAgentHandle, id: string) {
+  let page = await ref.timeline.refetch({ direction: "tail", limit: 50 });
+  let answer: string | undefined;
+  for (;;) {
+    if (page.error || page.gap || page.staleCursor)
+      throw Error(page.error ?? "Incomplete agent timeline");
+    for (const { item } of page.entries.reverse()) {
+      if (item.type === "assistant_message") answer ??= item.text;
+      if (item.type === "user_message") {
+        if (item.clientMessageId === id || item.messageId === id) {
+          let output: unknown;
+          try {
+            output = JSON.parse(answer ?? "");
+          } catch {
+            /* Invalid/missing final JSON is handled by the reducer. */
+          }
+          return { delivered: true, output };
+        }
+        answer = undefined;
+      }
+    }
+    if (!page.hasOlder || !page.startCursor) return { delivered: false };
+    page = await ref.timeline.refetch({
+      direction: "before",
+      cursor: page.startCursor,
+      limit: 200,
+    });
+  }
+}
+
+async function directory(api: PaseoApi) {
+  const agents: PaseoAgent[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await api.agents.list({
+      includeBackground: true,
+      page: { limit: 200, cursor },
+    });
+    agents.push(...page.entries.map((e) => e.agent));
+    cursor = page.pageInfo.nextCursor ?? undefined;
+  } while (cursor);
+  return agents;
+}
+
+function running(a: PaseoAgent) {
+  return !!(
+    a.activeTurn ||
+    a.nextTurnPending ||
+    a.waitingOn ||
+    a.status === "running" ||
+    a.status === "initializing" ||
+    a.backgroundWork?.count
+  );
+}
+
+export class Paseo implements Adapter {
+  private readonly connection;
+  private readonly local: PaseoApi;
+  private readonly scopes = new Map<string, Promise<PaseoApi>>();
+  private readonly changed: (id?: string) => void;
+  private readonly silent = new Map<string, string>();
+  private readonly ready: Promise<void>;
+  private readonly remoteStreams = new Map<string, () => void>();
+  private readonly onStop: (agent: string) => void;
+
+  private watchRemote(ref: PaseoAgentHandle) {
+    if (this.remoteStreams.has(ref.id)) return;
+    const stream = ref.timeline.subscribe(({ event }) => {
+      if (event.type === "turn_canceled") this.onStop(ref.id);
+      if (
+        [
+          "turn_canceled",
+          "turn_completed",
+          "turn_failed",
+          "subscription_restored",
+        ].includes(event.type)
+      )
+        this.changed(ref.id);
+    });
+    this.remoteStreams.set(ref.id, stream);
+    void stream.ready.catch((e) => {
+      this.remoteStreams.delete(ref.id);
+      console.error(e);
+    });
+  }
+
+  constructor(changed: (id?: string) => void, onStop: (agent: string) => void) {
+    this.onStop = onStop;
+    this.changed = changed;
+    const pid = JSON.parse(readFileSync(join(daemonHome, "paseo.pid"), "utf8"));
+    if (!pid.ownerEndpoint) throw Error("Paseo local owner endpoint required");
+    this.connection = createHostClient(pid.ownerEndpoint, {
+      clientId: "ompaseo",
+      clientType: "cli",
+    });
+    this.local = createPaseoApi(this.connection);
+    this.ready = this.connection.connect().then(() => {
+      const hosts = this.local.hosts.observe();
+      hosts.subscribe({
+        snapshot: () => changed(),
+        update: () => changed(),
+        error: console.error,
+      });
+    });
+    void this.ready.catch(console.error);
+  }
+
+  private async scope(host: string) {
+    await this.ready;
+    let current = this.scopes.get(host);
+    if (!current) {
+      current = this.open(host);
+      this.scopes.set(host, current);
+      void current.catch(() => this.scopes.delete(host));
+    }
+    return current;
+  }
+
+  private async open(host: string) {
+    const api =
+      host === "local" ? this.local : await this.local.hosts.client(host);
+    try {
+      const { subscription } = await api.agents.list({
+        includeBackground: true,
+        subscribe: {},
+        page: { limit: 200 },
+      });
+      subscription.subscribe({
+        snapshot: () => this.changed(),
+        update: (message) => {
+          if (message.type !== "agent_update") return;
+          const p = message.payload;
+          this.changed(p.kind === "remove" ? p.agentId : p.agent.id);
+        },
+        error: console.error,
+      });
+      return api;
+    } catch (e) {
+      if (api !== this.local) await api.dispose();
+      throw e;
+    }
+  }
+
+  async hosts() {
+    await this.ready;
+    return (await this.local.hosts.list()).hosts.flatMap((h) =>
+      h.serverId ? [{ host: h.serverId, label: h.label ?? h.serverId }] : [],
+    );
+  }
+
+  async observe(g: Goal): Promise<Observation> {
+    const view: Observation = { agents: {}, active: [], tree: "" };
+    try {
+      const rows = new Map<string, { row: PaseoAgent; api: PaseoApi }>();
+      if (g.target.host !== "local") {
+        const info = (await this.local.hosts.list()).hosts.find(
+          (h) => h.serverId === g.target.host,
+        );
+        if (info?.status !== "online")
+          throw Error("Connected host " + (info?.status ?? "unavailable"));
+      }
+      for (const host of new Set(["local", g.target.host])) {
+        const api = await this.scope(host);
+        for (const row of await directory(api)) {
+          if (rows.has(row.id) && rows.get(row.id)?.api !== api)
+            throw Error("Duplicate agent ID across hosts");
+          rows.set(row.id, { row, api });
+        }
+      }
+      const roots = new Set(g.turns.map((t) => t.agent));
+      const ids = descendants(
+        roots,
+        [...rows.values()].map((e) => e.row),
+      );
+      const pending = g.turns.filter(
+        (t) => t.phase === "queued" || t.phase === "sent",
+      );
+      for (const id of ids) {
+        const turn = pending.find((t) => t.agent === id);
+        const owner = g.turns.find((t) => t.agent === id);
+        let entry = rows.get(id);
+        // A page boundary can move during discovery. Confirm absence before replacing a session.
+        if (!entry && owner && (turn || g.coordinator === id)) {
+          const api = await this.scope(owner.host);
+          const found = await api.agents.ref(id).refresh();
+          if (found?.agent.archivedAt) {
+            view.stalled = "Agent archived. Restore it before resuming: " + id;
+            return view;
+          }
+          if (found) entry = { row: found.agent, api };
+        }
+        if (!entry) continue;
+        const { row, api } = entry;
+        if (
+          owner &&
+          (row.metadata?.["ompaseo.goal"] !== g.id ||
+            row.cwd !==
+              (owner.role === "coordinator" ? g.config.home : g.target.cwd))
+        ) {
+          view.stalled =
+            "Unexpected agent identity or workspace. Inspect " + id;
+          return view;
+        }
+        const ref = api.agents.ref(row);
+        if (api !== this.local && turn) this.watchRemote(ref);
+        else if (!turn && this.remoteStreams.has(id)) {
+          this.remoteStreams.get(id)!();
+          this.remoteStreams.delete(id);
+        }
+        let busy = running(row);
+        if (row.pendingPermissions.length)
+          view.permission =
+            "Resolve the permission request in agent " + id + " to continue.";
+        const details = {
+          busy,
+          delivered: false,
+          workspaceId: row.workspaceId ?? undefined,
+          failed: row.status === "error",
+        };
+        view.agents[id] = details;
+        if (turn || id === g.coordinator || !roots.has(id)) {
+          const queue = await ref.queue.list();
+          if (queue.held) view.stalled = "Agent queue held by user: " + id;
+          busy ||= queue.items.length > 0;
+          details.busy = busy;
+          if (turn) {
+            const result =
+              queue.items.some((item) => item.id === turn.id) ||
+              (busy && turn.phase === "sent")
+                ? { delivered: true }
+                : await receipt(ref, turn.id);
+            view.agents[turn.id] = { ...details, ...result };
+          }
+        }
+        if (busy) {
+          if (
+            turn?.role !== "verifier" &&
+            !g.turns.some((t) => t.agent === id && t.role === "verifier")
+          )
+            view.active.push(row.title || id);
+          if (Date.now() - Date.parse(row.updatedAt) > g.config.silentMs) {
+            const page = await ref.timeline.refetch({
+              direction: "tail",
+              limit: 1,
+            });
+            const marker = row.updatedAt + "/" + page.window.maxSeq;
+            if (
+              this.silent.get(id) === marker &&
+              page.agent &&
+              running(page.agent)
+            )
+              view.stalled = "No activity on two liveness checks for " + id;
+            this.silent.set(id, marker);
+          } else this.silent.delete(id);
+        }
+      }
+      if (
+        !view.active.length &&
+        g.coordinator &&
+        !view.permission &&
+        !view.stalled
+      )
+        view.tree =
+          g.target.host === "local"
+            ? await treeDigest(g.target.cwd)
+            : "remote:" + g.target.host;
+      return view;
+    } catch (error) {
+      return {
+        ...view,
+        unknown: "Unable to reconcile " + g.target.host + ": " + String(error),
+      };
+    }
+  }
+
+  async send(g: Goal, t: Turn) {
+    const api = await this.scope(t.host);
+    const text = t.message ?? prompt(g, t);
+    if (!t.first) {
+      const ref = api.agents.ref(t.agent);
+      await ref.send(text, { messageId: t.id, activeTurnBehavior: "queue" });
+      return g.turns.find((origin) => origin.id === t.agent)?.workspaceId;
+    }
+    const worker = t.role === "worker";
+    // Local parent attribution overrides cwd on 0.22.4. Link workers via goal and attempt IDs.
+    const handle = await api.agents.create({
+      agentId: t.agent,
+      idempotencyKey: t.id,
+      clientMessageId: t.id,
+      prompt: text,
+      title: `Goal ${g.id.slice(0, 8)} · ${t.role}`,
+      cwd: t.role === "coordinator" ? g.config.home : g.target.cwd,
+      metadata: { "ompaseo.goal": g.id, "ompaseo.role": t.role },
+      config: {
+        provider: g.config[t.role],
+        options: {
+          sandbox_mode: worker ? "workspace-write" : "read-only",
+          approval_policy: worker ? "on-request" : "never",
+          ...(worker
+            ? {
+                sandbox_workspace_write: {
+                  network_access: false,
+                  writable_roots: [],
+                  exclude_slash_tmp: true,
+                  exclude_tmpdir_env_var: true,
+                },
+              }
+            : {}),
+          web_search: "disabled",
+          features: { multi_agent_v2: false },
+        },
+        toolPolicy: { preapproved: [], unmatched: worker ? "ask" : "deny" },
+      },
+    });
+    if (t.host !== "local") this.watchRemote(handle);
+    if (handle.id !== t.agent)
+      throw Error("Host ignored caller-selected agent ID");
+    if (
+      handle.cwd !== (t.role === "coordinator" ? g.config.home : g.target.cwd)
+    )
+      throw Error("Unexpected agent workspace");
+    return handle.workspaceId ?? undefined;
+  }
+
+  async stop(host: string, id: string) {
+    const api = await this.scope(host);
+    const ref = api.agents.ref(id);
+    this.remoteStreams.get(id)?.();
+    this.remoteStreams.delete(id);
+    const agent = await ref.refresh();
+    if (!agent || agent.agent.archivedAt) return;
+    if (host === "local") {
+      if (running(agent.agent) || agent.agent.pendingPermissions.length)
+        await this.connection.cancelAgent(id);
+    } else if (running(agent.agent)) await ref.archive();
+  }
+
+  async close() {
+    await this.local.dispose();
+    await this.connection.close();
+  }
+}

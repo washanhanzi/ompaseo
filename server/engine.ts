@@ -1,0 +1,140 @@
+import {
+  mkdirSync,
+  openSync,
+  closeSync,
+  fsyncSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import { randomUUID } from "node:crypto";
+import { dirname, join } from "node:path";
+import { reduce } from "./reduce.ts";
+import type { Goal, Observation, Turn, Control, Event } from "./model.ts";
+
+export interface Adapter {
+  observe(goal: Goal): Promise<Observation>;
+  send(goal: Goal, turn: Turn): Promise<string | undefined>;
+  stop(host: string, agent: string): Promise<void>;
+}
+
+export function atomic(path: string, value: string) {
+  const temp = path + "." + randomUUID() + ".tmp";
+  const fd = openSync(temp, "wx", 0o600);
+  try {
+    writeFileSync(fd, value);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(temp, path);
+  const parent = openSync(dirname(path), "r");
+  try {
+    fsyncSync(parent);
+  } finally {
+    closeSync(parent);
+  }
+}
+
+export class Store {
+  readonly dir: string;
+  constructor(dir: string) {
+    this.dir = dir;
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  load(): Goal[] {
+    return readdirSync(this.dir)
+      .filter((f) => f.endsWith(".json"))
+      .map((f) => JSON.parse(readFileSync(join(this.dir, f), "utf8")));
+  }
+  save(g: Goal) {
+    atomic(join(this.dir, g.id + ".json"), JSON.stringify(g));
+  }
+}
+
+export class Engine {
+  readonly goals = new Map<string, Goal>();
+  private readonly locks = new Map<string, Promise<void>>();
+  private readonly controls = new Map<string, number>();
+  private readonly adapter: Adapter;
+  private readonly store: Store;
+  private readonly clock: () => number;
+  private readonly changed: (goal: Goal) => void;
+  constructor(
+    store: Store,
+    adapter: Adapter,
+    clock = Date.now,
+    changed: (goal: Goal) => void = () => {},
+  ) {
+    this.store = store;
+    this.adapter = adapter;
+    this.clock = clock;
+    this.changed = changed;
+    for (const g of store.load()) this.goals.set(g.id, g);
+  }
+
+  add(g: Goal) {
+    if (this.goals.has(g.id)) throw Error("Duplicate goal");
+    this.save(g);
+  }
+
+  private save(g: Goal) {
+    this.store.save(g);
+    this.goals.set(g.id, g);
+    this.changed(g);
+  }
+
+  run(id: string, control?: Control) {
+    if (control) this.controls.set(id, (this.controls.get(id) ?? 0) + 1);
+    const previous = this.locks.get(id);
+    const next = (previous ?? Promise.resolve())
+      .catch(() => {})
+      .then(() => this.step(id, control));
+    this.locks.set(id, next);
+    return next.finally(() => {
+      if (this.locks.get(id) === next) this.locks.delete(id);
+    });
+  }
+
+  private async step(id: string, control?: Control) {
+    if (control) {
+      const remaining = this.controls.get(id)! - 1;
+      if (remaining) this.controls.set(id, remaining);
+      else this.controls.delete(id);
+    }
+    const current = this.goals.get(id);
+    if (!current) throw Error("Unknown goal");
+    let goal: Goal = current;
+    const apply = (event: Event) => {
+      const { state, effects } = reduce(goal, event);
+      if (JSON.stringify(goal) !== JSON.stringify(state)) this.save(state);
+      goal = state;
+      return effects;
+    };
+    if (control) apply(control);
+    if (
+      goal.status === "PAUSED" ||
+      goal.status === "DONE" ||
+      (goal.status === "BLOCKED" && !goal.permission)
+    )
+      return;
+    const view =
+      goal.status === "CANCELLED"
+        ? { agents: {}, active: [], tree: "" }
+        : await this.adapter.observe(goal);
+    // A stop or amendment that arrived during I/O wins over the old observation.
+    if (this.controls.has(id)) return;
+    const effects = apply({ type: "observe", view, now: this.clock() });
+    for (const effect of effects) {
+      if (effect.type === "stop") {
+        await this.adapter.stop(effect.host, effect.agent);
+        apply({ type: "stop", agent: effect.agent });
+      } else {
+        if (this.controls.has(id)) return;
+        const workspaceId = await this.adapter.send(goal, effect.turn);
+        apply({ type: "ack", id: effect.turn.id, workspaceId });
+      }
+    }
+  }
+}

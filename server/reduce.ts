@@ -1,0 +1,440 @@
+import { prompt } from "./prompts.ts";
+import { createHash } from "node:crypto";
+import {
+  plan,
+  report,
+  verdict,
+  type Effect,
+  type Event,
+  type Goal,
+  type Observation,
+  type Snapshot,
+  type Turn,
+  type Evidence,
+  type Verdict,
+} from "./model.ts";
+
+function digest(value: unknown) {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+function snapshot(g: Goal, tree: string): Snapshot {
+  // Collapse retries of the same task. Attempt IDs, messages and verifier activity are not work.
+  const tasks = new Map(g.attempts.map((a) => [a.task, a.status]));
+  const { revision, criteriaRevision, evidenceRevision, criteria, evidence } =
+    g;
+  const key = digest([
+    revision,
+    criteriaRevision,
+    evidenceRevision,
+    tree,
+    [...tasks].sort(),
+  ]);
+  return {
+    key,
+    revision,
+    criteriaRevision,
+    evidenceRevision,
+    criteria,
+    evidence,
+    tree,
+  };
+}
+
+function index(g: Goal, additions: Evidence[]) {
+  const entries = new Map(g.evidence.map((e) => [JSON.stringify(e), e]));
+  for (const e of additions) entries.set(JSON.stringify(e), e);
+  if (entries.size !== g.evidence.length) {
+    g.evidence = [...entries.values()];
+    g.evidenceRevision++;
+  }
+}
+
+function queue(g: Goal, role: Turn["role"], instruction: string): Turn {
+  const hex = digest([g.id, g.turns.length]).slice(0, 32);
+  const id = hex.replace(
+    /(.{8})(.{4}).(.{3}).(.{3})(.{12})/,
+    "$1-$2-4$3-8$4-$5",
+  );
+  const session = role === "coordinator" ? g.coordinator : undefined;
+  const turn: Turn = {
+    id,
+    role,
+    agent: session ?? id,
+    first: !session,
+    phase: "queued",
+    host: role === "coordinator" ? "local" : g.target.host,
+    instruction,
+    revision: g.revision,
+  };
+  if (role === "coordinator") g.coordinator = turn.agent;
+  if (role === "verifier") g.activeReview = id;
+  turn.message = prompt(g, turn);
+  g.turns.push(turn);
+  g.budget--;
+  g.quietSince = undefined;
+  g.ready = false;
+  return turn;
+}
+
+function invalidate(g: Goal, reason: string) {
+  const review = g.reviews.find((r) => r.id === g.activeReview);
+  if (review) {
+    review.invalid = reason;
+    const turn = g.turns.find((t) => t.id === review.id)!;
+    if (turn.phase !== "ended") turn.phase = "void";
+    g.activeReview = undefined;
+  }
+  g.quietSince = undefined;
+}
+
+function pause(g: Goal, reason: string) {
+  invalidate(g, reason);
+  g.status = "PAUSED";
+  g.reason = reason;
+}
+
+function finishReview(g: Goal, output: unknown, now: number) {
+  const review = g.reviews.find((r) => r.id === g.activeReview)!;
+  const parsed = verdict.safeParse(output);
+  const result = parsed.data;
+  g.activeReview = undefined;
+  const covered = (pass: Extract<Verdict, { verdict: "PASS" }>) =>
+    review.snapshot.criteria.every(
+      (c) =>
+        pass.findings.some((f) => f.criterion === c) &&
+        review.snapshot.evidence.some((e) => e.criterion === c),
+    );
+  if (!result || (result.verdict === "PASS" && !covered(result))) {
+    review.invalid =
+      "Missing or malformed verdict, or PASS lacks indexed criterion evidence";
+    g.status = "WAITING";
+    g.reason = review.invalid;
+    g.quietSince = now;
+    if (++g.errors >= 3)
+      pause(g, "Three invalid reviews. Check verifier output.");
+    return;
+  }
+  review.verdict = result;
+  g.errors = 0;
+  switch (result.verdict) {
+    case "PASS":
+      g.status = "DONE";
+      g.reason = "Verified every criterion";
+      break;
+    case "NEEDS_USER":
+      g.status = "BLOCKED";
+      g.reason = [
+        result.question,
+        result.dependency,
+        result.why_blocked,
+        result.findings[0].next_action,
+      ].join(" ");
+      break;
+    case "REWORK":
+      g.status = "RUNNING";
+      g.reason = "Independent review requested changes";
+      g.correction = review.snapshot;
+      g.pending.push(
+        "Address these specific gaps, preserve valid work and rerun affected checks. " +
+          JSON.stringify(result.findings),
+      );
+  }
+}
+
+function collect(
+  g: Goal,
+  t: Turn,
+  agent: Observation["agents"][string] | undefined,
+  now: number,
+) {
+  const attempt = g.attempts.find((a) => a.id === t.id);
+  if (agent?.delivered) {
+    t.phase = "sent";
+    t.workspaceId = agent.workspaceId;
+  }
+  if (t.phase !== "sent") return;
+  if (attempt) attempt.status = "running";
+  if (agent?.busy) return;
+  t.phase = "ended";
+  g.quietSince = undefined;
+  const output = agent?.failed ? undefined : agent?.output;
+  if (attempt) {
+    const data = report.safeParse(output).data;
+    attempt.status = data ? "reported" : "failed";
+    attempt.result = data?.summary ?? "Worker stopped without a valid report";
+    index(g, data?.evidence ?? []);
+  } else if (t.role === "coordinator") {
+    if (t.revision && t.revision !== g.revision) return;
+    const data = plan.safeParse(output).data;
+    if (!data) return; // A quiet or failed planning turn still gets an independent review.
+    if (data.criteria && digest(data.criteria) !== digest(g.criteria)) {
+      g.criteria = [...new Set(data.criteria)];
+      g.criteriaRevision++;
+    }
+    if (data.decision) g.decisions.push(data.decision);
+    index(g, data.evidence);
+    if (data.wake)
+      g.wake = { reason: data.wake.reason, at: now + data.wake.seconds * 1000 };
+    g.ready = data.ready;
+    if (data.jobs.length > g.budget) {
+      pause(g, "Turn budget too small for proposed jobs. Resume to replan.");
+      return;
+    }
+    for (const job of data.jobs) {
+      const next = queue(g, "worker", JSON.stringify(job));
+      g.attempts.push({
+        ...job,
+        id: next.id,
+        agent: next.agent,
+        status: "queued",
+      });
+    }
+  }
+}
+
+function reconcile(g: Goal, view: Observation, now: number): Effect[] {
+  g.active = [...view.active];
+  if (view.unknown) {
+    for (const a of g.attempts)
+      if (!a.result && a.status !== "cancelled") a.status = "unknown";
+    g.quietSince = undefined;
+    g.status = g.activeReview ? "VERIFYING" : "WAITING";
+    g.reason = view.unknown;
+    return [];
+  }
+  const open = g.turns.filter(
+    (t) => t.phase === "queued" || t.phase === "sent",
+  );
+  const stopped = open.find((t) => view.agents[t.id]?.stopped);
+  if (stopped) {
+    stopped.phase = "void";
+    const a = g.attempts.find((a) => a.id === stopped.id);
+    if (a) a.status = "cancelled";
+    pause(g, "Agent stopped by user");
+    return [];
+  }
+  if (view.permission) {
+    invalidate(g, "Permission required");
+    g.status = "BLOCKED";
+    g.permission = true;
+    g.reason = view.permission;
+    return [];
+  }
+  if (g.permission) {
+    g.permission = false;
+    g.pending.push("Permission request resolved. Check the result.");
+  }
+  if (view.stalled) {
+    pause(g, view.stalled);
+    return [];
+  }
+  for (const t of open) {
+    const record = view.agents[t.id];
+    if (
+      t.phase === "queued" &&
+      !record?.delivered &&
+      t.revision &&
+      t.revision !== g.revision
+    ) {
+      t.phase = "void";
+      const job = g.attempts.find((a) => a.id === t.id);
+      if (job) job.status = "cancelled";
+      continue;
+    }
+    collect(g, t, record, now);
+    if (t.phase === "ended") delete t.message;
+  }
+  if (g.status === "PAUSED") return [];
+  if (
+    g.coordinator &&
+    !view.agents[g.coordinator] &&
+    !g.turns.some(
+      (t) => t.agent === g.coordinator && t.phase === "queued" && t.first,
+    )
+  ) {
+    for (const t of g.turns)
+      if (t.agent === g.coordinator && t.phase === "queued") t.phase = "void";
+    g.coordinator = undefined;
+    g.pending.push(
+      "Reconstruct the coordinator session from saved goal records.",
+    );
+  }
+  for (const a of g.attempts) {
+    if (a.result && !a.delivered) {
+      g.pending.push(a.task + " (" + a.status + "): " + a.result);
+      a.delivered = true;
+    }
+  }
+  if (g.wake && g.wake.at <= now) {
+    g.pending.push("Recheck " + g.wake.reason);
+    g.wake = undefined;
+  }
+
+  const frozen = snapshot(g, view.tree);
+  const current = g.reviews.find((r) => r.id === g.activeReview);
+  if (current) {
+    const turn = g.turns.find((t) => t.id === current.id)!;
+    if (
+      current.snapshot.key !== frozen.key ||
+      g.active.length ||
+      g.pending.length
+    ) {
+      invalidate(g, "Work changed during review");
+    } else if (turn.phase === "ended") {
+      const observed = view.agents[turn.id];
+      finishReview(g, observed?.failed ? undefined : observed?.output, now);
+      if (g.status !== "RUNNING") return [];
+    } else {
+      g.status = "VERIFYING";
+      return turn.phase === "queued" ? [{ type: "send", turn }] : [];
+    }
+  }
+  const sent = g.turns.filter((t) => t.phase === "sent");
+  const busy =
+    sent.some((t) => t.role === "coordinator") ||
+    (g.coordinator && view.agents[g.coordinator]?.busy);
+  const queued = g.turns.filter((t) => t.phase === "queued");
+  if (queued.length) {
+    g.status = "RUNNING";
+    g.reason = "Dispatching work";
+    return queued
+      .filter((t) => !view.agents[t.agent]?.busy)
+      .map((turn) => ({ type: "send", turn }));
+  }
+  if (!busy && g.pending.length) {
+    if (g.budget <= 0) {
+      pause(g, "Turn budget exhausted");
+      return [];
+    }
+    g.status = "RUNNING";
+    g.reason = "Resuming coordinator";
+    return [
+      {
+        type: "send",
+        turn: queue(g, "coordinator", g.pending.splice(0).join("\n")),
+      },
+    ];
+  }
+  if (busy || sent.length || g.active.length || g.wake) {
+    g.quietSince = undefined;
+    g.status = busy ? "RUNNING" : "WAITING";
+    g.reason = busy
+      ? "Coordinator working"
+      : (g.wake?.reason ?? "Waiting for work to settle");
+    return [];
+  }
+  g.quietSince ??= now;
+  g.status = "WAITING";
+  g.reason = "Settling";
+  if (!g.ready && now - g.quietSince < g.config.settleMs) return [];
+  if (g.budget <= 0) {
+    pause(g, "Turn budget exhausted");
+    return [];
+  }
+  if (g.correction) {
+    const last = g.correction;
+    g.correction = undefined;
+    if (
+      last.evidenceRevision === frozen.evidenceRevision &&
+      last.tree === frozen.tree
+    ) {
+      if (++g.stalls >= g.config.maxStalls) {
+        pause(g, "Repeated rework without new evidence");
+        return [];
+      }
+      if (last.key === frozen.key) {
+        g.correction = last;
+        const findings = g.reviews.findLast(
+          (r) => r.snapshot.key === last.key && r.verdict,
+        )?.verdict;
+        g.status = "RUNNING";
+        g.reason = "No new evidence";
+        return [
+          {
+            type: "send",
+            turn: queue(
+              g,
+              "coordinator",
+              "Still missing evidence. " + JSON.stringify(findings),
+            ),
+          },
+        ];
+      }
+    } else g.stalls = 0;
+  }
+  const turn = queue(g, "verifier", JSON.stringify(frozen));
+  g.reviews.push({ id: turn.id, snapshot: frozen });
+  g.status = "VERIFYING";
+  g.reason = "Independent review";
+  return [{ type: "send", turn }];
+}
+
+export function reduce(
+  state: Goal,
+  event: Event,
+): { state: Goal; effects: Effect[] } {
+  const g = structuredClone(state);
+  let effects: Effect[] = [];
+  if (g.status === "CANCELLED") {
+    if (event.type === "stop")
+      g.stops = g.stops.filter((s) => s.agent !== event.agent);
+    if (event.type === "observe")
+      effects = g.stops.map((s) => ({ type: "stop", ...s }));
+  } else if (g.status !== "DONE")
+    switch (event.type) {
+      case "observe":
+        if (g.status !== "PAUSED" && (g.status !== "BLOCKED" || g.permission))
+          effects = reconcile(g, event.view, event.now);
+        break;
+      case "ack": {
+        const turn = g.turns.find((t) => t.id === event.id);
+        if (turn?.phase === "queued") {
+          turn.phase = "sent";
+          turn.workspaceId = event.workspaceId;
+        }
+        break;
+      }
+      case "cancel":
+        for (const t of g.turns)
+          if (t.phase !== "ended") {
+            if (!g.stops.some((s) => s.agent === t.agent))
+              g.stops.push({ agent: t.agent, host: t.host });
+            t.phase = "void";
+          }
+        for (const a of g.attempts) if (!a.result) a.status = "cancelled";
+        invalidate(g, "Cancelled");
+        g.status = "CANCELLED";
+        g.reason = "Cancelled by user";
+        g.active = [];
+        g.pending = [];
+        g.wake = undefined;
+        break;
+      case "pause":
+        pause(g, "Paused by user");
+        break;
+      case "resume":
+        if (g.status === "PAUSED") {
+          g.budget = g.config.maxTurns;
+          g.errors = g.stalls = 0;
+          g.correction = undefined;
+          g.status = "RUNNING";
+          g.pending.push(
+            "User resumed the goal. Continue from saved progress.",
+          );
+        }
+        break;
+      case "answer":
+      case "amend":
+        if (event.type === "answer" && g.status !== "BLOCKED") break;
+        invalidate(g, "Goal revised");
+        g.revision++;
+        g.amendments.push(event.text);
+        g.pending.push("User " + event.type + ": " + event.text);
+        g.correction = undefined;
+        g.stalls = 0;
+        g.wake = undefined;
+        if (g.status !== "PAUSED") g.status = "RUNNING";
+    }
+  return { state: g, effects };
+}
