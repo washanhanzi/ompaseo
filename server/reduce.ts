@@ -6,6 +6,7 @@ import {
   updatePrefix,
 } from "../shared/messages.ts";
 import { findingSummary, recordFindings, unresolved } from "./findings.ts";
+import { currentPhase, validatePhases } from "./phases.ts";
 import { expandAssignments } from "./assignments.ts";
 import { coordinatorInstruction, wakeReason } from "./updates.ts";
 import { selectWorker, answerWorker, contextFull } from "./sessions.ts";
@@ -55,11 +56,16 @@ function digest(value: unknown) {
 function snapshot(g: Goal, tree: string): Snapshot {
   // Collapse retries of the same task. Attempt IDs, messages and verifier activity are not work.
   const tasks = g.tasks.map((t) => [t.id, t.status]);
-  const { revision, criteriaRevision, evidenceRevision, criteria } = g;
-  const evidence = currentEvidence(g);
+  const { revision, criteriaRevision, evidenceRevision } = g;
+  const phase = currentPhase(g);
+  const criteria = phase?.criteria ?? g.criteria;
+  const evidence = currentEvidence(g).filter((e) =>
+    criteria.includes(e.criterion),
+  );
   const key = digest([
     evidence.map((e) => e.id),
     "attempt-scoped-evidence-v3",
+    ...(phase ? [phase.name, criteria] : []),
     revision,
     criteriaRevision,
     evidenceRevision,
@@ -67,6 +73,7 @@ function snapshot(g: Goal, tree: string): Snapshot {
     tasks,
   ]);
   return {
+    phase: phase?.name,
     key,
     revision,
     criteriaRevision,
@@ -234,6 +241,20 @@ function finishReview(
   g.errors = 0;
   switch (result.verdict) {
     case "PASS":
+      if (review.snapshot.phase) {
+        g.phaseIndex = (g.phaseIndex ?? 0) + 1;
+        g.allowScopedRework = g.reviewWhenComplete = false;
+        g.status = "RUNNING";
+        g.stalls = 0;
+        const next = currentPhase(g);
+        if (next)
+          g.pending.push(
+            "Checkpoint passed. Plan only the next phase: " +
+              JSON.stringify(next),
+          );
+        else g.ready = true;
+        return;
+      }
       g.status = "DONE";
       g.reason = "Verified every criterion";
       for (const task of g.tasks)
@@ -297,7 +318,18 @@ function collect(g: Goal, t: Turn, view: Observation, now: number) {
     const status = data ? "reported" : "failed";
     setStatus(g, attempt, status);
     attempt.result = data?.summary ?? "Worker stopped without a valid report";
-    index(g, data?.evidence ?? [], t, attempt);
+    const checkpoint = currentPhase(g);
+    index(
+      g,
+      (data?.evidence ?? []).filter(
+        (e) =>
+          !checkpoint ||
+          t.revision !== g.revision ||
+          checkpoint.criteria.includes(e.criterion),
+      ),
+      t,
+      attempt,
+    );
     const claimed = new Set(data?.evidence.map((e) => e.criterion));
     const compact =
       attempt.outcome === "completed" &&
@@ -339,6 +371,7 @@ function collect(g: Goal, t: Turn, view: Observation, now: number) {
         data.evidence.length ||
         data.ready ||
         data.wake ||
+        data.phases ||
         data.criteria ||
         data.decision ||
         data.skillInstructions;
@@ -376,6 +409,11 @@ function collect(g: Goal, t: Turn, view: Observation, now: number) {
       g.pending.push(expanded.error);
       return;
     }
+    const phaseError = validatePhases(g, data, expanded.jobs);
+    if (phaseError) {
+      g.pending.push("Plan rejected. " + phaseError);
+      return;
+    }
     const pending = data.replacePending ? [] : g.backlog;
     if (
       data.criteria &&
@@ -402,6 +440,10 @@ function collect(g: Goal, t: Turn, view: Observation, now: number) {
     } catch (error) {
       g.pending.push("Correct the answer: " + String(error));
       return;
+    }
+    if (data.phases && !g.phases) {
+      g.phases = data.phases;
+      g.phaseIndex = 0;
     }
     g.skillInstructions = expanded.skills;
     if (data.criteria && digest(data.criteria) !== digest(g.criteria)) {
@@ -916,6 +958,8 @@ export function reduce(
         invalidate(g, "Goal revised");
         g.allowScopedRework = g.reviewWhenComplete = false;
         g.designPending = false;
+        g.phases = undefined;
+        g.phaseIndex = undefined;
         g.revision++;
         g.amendments.push(event.text);
         g.pending.push("User " + event.type + ": " + event.text);

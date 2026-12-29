@@ -13,6 +13,7 @@ import {
   type CheckResults,
   type Evidence,
   type Job,
+  type Plan,
   type Updates,
   type Verdict,
   type WorkerOutcome,
@@ -24,6 +25,7 @@ export {
   verdict,
   type Evidence,
   type Job,
+  type Plan,
   type Verdict,
 } from "../shared/messages.ts";
 
@@ -97,6 +99,7 @@ export type IndexedEvidence = Evidence & {
   attemptId?: string;
 };
 export type Snapshot = {
+  phase?: string;
   key: string;
   revision: number;
   criteriaRevision: number;
@@ -185,6 +188,8 @@ export type Goal = {
   reviews: Review[];
   findings: Finding[];
   designPending?: boolean;
+  phases?: Plan["phases"];
+  phaseIndex?: number;
   activeReview?: string;
   correction?: Snapshot;
   stalls: number;

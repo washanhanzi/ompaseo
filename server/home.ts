@@ -135,6 +135,8 @@ export function project(g: Goal) {
       revision: g.criteriaRevision,
       criteria: g.criteria,
       index: g.criterionIndex,
+      phases: g.phases,
+      phaseIndex: g.phaseIndex,
     },
     evidence: {
       revision: g.evidenceRevision,

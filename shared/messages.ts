@@ -56,6 +56,11 @@ export const answer = z.object({
 export type Ask = z.infer<typeof ask>;
 export type Answer = z.infer<typeof answer>;
 export const plan = z.object({
+  phases: z
+    .array(z.object({ name: text, criteria: z.array(text).min(1) }))
+    .min(1)
+    .max(64)
+    .optional(),
   criteria: z.array(text).min(1).optional(),
   decision: text.optional(),
   pinDecision: z.boolean().optional(),

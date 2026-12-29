@@ -1,6 +1,7 @@
 import { launchConfig } from "./agents.ts";
 import { occupied } from "./scheduler.ts";
 import { findingSummary } from "./findings.ts";
+import { currentPhase } from "./phases.ts";
 import { recovery } from "./context.ts";
 import type { Goal, Turn } from "./model.ts";
 
@@ -17,6 +18,7 @@ function context(g: Goal, criteria = g.criteria) {
     request: g.request,
     amendments: g.amendments,
     target: g.target,
+    phase: currentPhase(g)?.name,
     criteria,
     criterionIds: criteria.map(
       (c) => g.criterionIndex.find((entry) => entry.text === c)?.id,
@@ -58,6 +60,7 @@ export function prompt(g: Goal, t: Turn) {
       criterionIds: g.criteria.map(
         (c) => g.criterionIndex.find((item) => item.text === c)?.id,
       ),
+      phase: currentPhase(g) ?? (g.phases ? "Final integration" : undefined),
       openFindings: findingSummary(g),
       latestDecision: g.decisions.length ? "D" + g.decisions.length : undefined,
       latestReview: g.reviews.findLast((r) => !r.invalid)?.id,
@@ -69,6 +72,7 @@ export function prompt(g: Goal, t: Turn) {
 ${rules}
 ${scope}
 ${t.first ? coordinatorStart(g) : "Goal: " + id}
+For phased requests declare all phases before starting, using top-level "phases":[{"name":"...","criteria":["exact criterion text"]}] covering all criteria. Assign jobs and evidence only for the current phase, always specifying job criteria. Each phase needs independent verification before advancing. After the last checkpoint a fresh integration review checks the whole goal.
 For delegation, each job is {"taskId":"T1","task":"stable name","brief":"self-contained request with user constraints","scope":"allowed files","criteria":["exact applicable criterion"],"checks":"completion tests","skills":"instructions or none"}. Workers see only their job. Link corrections with job.findingIds, e.g. ["F1"]. Only independent verification resolves a finding. Disjoint literal project-relative paths can run concurrently. Lists and free-form scopes serialize. Optional dependsOn lists T IDs that must complete first. replacePending:true replaces unstarted jobs.
 Answer worker questions using answer_question or top-level "answers":[{"questionId":"Q1","answer":"specific decision"}]. Resolve dependencies yourself. Continue independent work and replan around unavailable capabilities without asking the user or bypassing permissions.
 Next step: ${t.instruction}
@@ -85,12 +89,12 @@ Output {"summary":"concise changes or blocker","outcome":"completed","checks":{"
     case "verifier":
       if (g.designPending)
         return `You are a fresh independent verifier, design review ${t.id}. Repeated defects require a read-only architectural assessment before another correction. Inspect the affected implementation. Compare a local fix with changing the abstraction. Identify the root cause, tradeoffs and checks for both the failure and legitimate neighboring behavior. Do not modify files, delegate or decide acceptance. ${rules}
-Goal: ${context(g)}
+Goal: ${context(g, currentPhase(g)?.criteria)}
 Frozen snapshot: ${t.instruction}
 Return {"cause":"...","alternatives":"...","recommendation":"...","checks":"..."}.`;
-      return `You are a fresh independent verifier, review ${t.id}. Compare the original goal and amendments to the criteria, flag omissions, and treat evidence as claims. Inspect actual artifacts and diffs at the recorded revision in the project directory. Follow its AGENTS.md and use relevant project skills and settings. Perform permitted independent read-only checks. Never edit, fix, delegate or invent requirements. PASS requires concrete indexed evidence for every criterion. Missing evidence is REWORK. Report unresolved dependencies as REWORK with an actionable alternative within existing authority. ${rules}
+      return `You are a fresh independent verifier, review ${t.id}. ${currentPhase(g) ? "Verify only the named phase and its criteria against the request. Later phases are outside this checkpoint. Use exact phase criteria for every gap." : "Compare the original goal and amendments to the criteria and flag omissions."} Treat evidence as claims. Inspect actual artifacts and diffs at the recorded revision in the project directory. Follow its AGENTS.md and use relevant project skills and settings. Perform permitted independent read-only checks. Never edit, fix, delegate or invent requirements. PASS requires concrete indexed evidence for every criterion. Missing evidence is REWORK. Report unresolved dependencies as REWORK with an actionable alternative within existing authority. ${rules}
 ${scope}
-Goal: ${context(g)}
+Goal: ${context(g, currentPhase(g)?.criteria)}
 Frozen snapshot: ${t.instruction}
 Return {"verdict":"PASS","findings":[{"criterion":"exact criterion text","evidence":"artifact and observed result"}],"question":null} with one entry per criterion, or {"verdict":"REWORK","findings":[{"criterion":"...","evidence":"what you inspected","gap":"specific defect","next_action":"concrete correction"}],"question":null}. If a defect matches a single entry in owners, include that taskId and exact path in its finding. Otherwise omit both. For REWORK include only unresolved findings with nonempty gap and next_action. Give each gap a stable mechanism name shared by related defects. Reuse the supplied id for recurring findings and omit id for new ones. Retest every open finding against the original reproduction and neighboring behavior. For either verdict include top-level "resolutions":[{"id":"F1","evidenceId":"E2","verification":"independent check of linked regression evidence and observed outcome"}] for resolved findings only. A dispute requires independent confirmation. Missing current regression evidence requires REWORK. PASS must resolve every open ID.`;
   }

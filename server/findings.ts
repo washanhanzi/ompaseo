@@ -67,6 +67,11 @@ export function recordFindings(g: Goal, review: Review, result: Verdict) {
   const updates = new Map<Gap, Finding | undefined>();
   const seen = new Set<string>();
   for (const gap of gaps) {
+    if (
+      review.snapshot.phase &&
+      !review.snapshot.criteria.includes(gap.criterion)
+    )
+      return false;
     const prior = g.findings.find(
       (f) =>
         f.revision === g.revision &&
