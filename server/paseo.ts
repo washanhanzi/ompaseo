@@ -31,7 +31,9 @@ function agentTitle(g: Goal, t: Turn) {
   // Use the saved attempt or review order so concurrent launches and retries keep their number.
   const number =
     t.role === "worker"
-      ? g.attempts.findIndex((a) => a.agent === t.agent) + 1
+      ? g.turns
+          .filter((turn) => turn.first && turn.role === "worker")
+          .findIndex((turn) => turn.id === t.id) + 1
       : t.role === "verifier"
         ? g.reviews.findIndex((r) => r.id === t.id) + 1
         : 0;
@@ -318,7 +320,10 @@ export class Paseo implements Adapter {
         const owner = g.turns.find((t) => t.agent === id);
         let entry = rows.get(id);
         // A page boundary can move during discovery. Confirm absence before replacing a session.
-        if (!entry && owner && (turn || g.coordinator === id)) {
+        const waiting = g.tasks.some(
+          (task) => task.owner === id && task.status === "waiting",
+        );
+        if (!entry && owner && (turn || g.coordinator === id || waiting)) {
           const api = await this.scope(owner.host);
           const found = await api.agents.ref(id).refresh();
           if (found?.agent.archivedAt) {
@@ -357,7 +362,7 @@ export class Paseo implements Adapter {
           failed: row.status === "error",
         };
         view.agents[id] = details;
-        if (turn || id === g.coordinator || !roots.has(id)) {
+        if (turn || waiting || id === g.coordinator || !roots.has(id)) {
           const queue = await ref.queue.list();
           if (queue.held) view.stalled = "Agent queue held by user: " + id;
           busy ||= queue.items.length > 0;

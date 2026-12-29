@@ -10,6 +10,7 @@ const evidence = z.object({
 const taskId = z.string().regex(/^T[1-9]\d{0,8}$/);
 export const job = z.object({
   taskId: taskId.optional(),
+  fresh: z.boolean().optional(),
   task: text,
   brief: text,
   scope: text,

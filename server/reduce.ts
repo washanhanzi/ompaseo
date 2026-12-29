@@ -1,5 +1,6 @@
 import { ask, readUpdates } from "../shared/messages.ts";
 import { expandAssignments } from "./assignments.ts";
+import { selectWorker, answerWorker } from "./sessions.ts";
 import { lookup } from "./lookup.ts";
 import {
   askQuestion,
@@ -23,6 +24,7 @@ import {
   type Attempt,
   type Event,
   type Goal,
+  type Job,
   type Question,
   type Observation,
   type Snapshot,
@@ -199,13 +201,9 @@ function finishReview(g: Goal, output: unknown, now: number) {
   }
 }
 
-function collect(
-  g: Goal,
-  t: Turn,
-  agent: Observation["agents"][string] | undefined,
-  now: number,
-) {
+function collect(g: Goal, t: Turn, view: Observation, now: number) {
   const attempt = g.attempts.find((a) => a.id === t.attemptId);
+  const agent = view.agents[t.id];
   if (agent?.delivered) {
     t.phase = "sent";
     t.workspaceId = agent.workspaceId;
@@ -305,34 +303,41 @@ function collect(
     if (data.wake)
       g.wake = { reason: data.wake.reason, at: now + data.wake.seconds * 1000 };
     g.ready = data.ready;
-    for (const job of expanded.jobs) {
-      const task = g.tasks.find((t) =>
-        job.taskId ? t.id === job.taskId : t.task === job.task,
-      );
-      if (
-        task &&
-        ["queued", "running", "unknown", "waiting"].includes(task.status)
-      ) {
-        g.pending.push("Already in progress: " + task.id);
-        continue;
-      }
-      const taskId = task?.id ?? job.taskId ?? nextTaskId(g);
-      const next = queue(g, "worker", JSON.stringify({ ...job, taskId }));
-      next.attemptId = next.id;
-      const attempt: Attempt = {
-        ...job,
-        id: next.id,
-        taskId,
-        revision: next.revision,
-        turnIds: [next.id],
-        evidenceIds: [],
-        agent: next.agent,
-        status: "queued",
-      };
-      g.attempts.push(attempt);
-      registerAttempt(g, attempt);
-    }
+    for (const job of expanded.jobs) dispatchJob(g, job, view);
   }
+}
+
+function dispatchJob(g: Goal, job: Job, view: Observation) {
+  const task = g.tasks.find((t) =>
+    job.taskId ? t.id === job.taskId : t.task === job.task,
+  );
+  if (
+    task &&
+    ["queued", "running", "unknown", "waiting"].includes(task.status)
+  ) {
+    g.pending.push("Already in progress: " + task.id);
+    return;
+  }
+  const taskId = task?.id ?? job.taskId ?? nextTaskId(g);
+  if (task && view.agents[task.owner]?.busy) {
+    g.pending.push("Worker still busy: " + task.id);
+    return;
+  }
+  const session = selectWorker(g, taskId, job, view);
+  const next = queue(g, "worker", JSON.stringify({ ...job, taskId }), session);
+  next.attemptId = next.id;
+  const attempt: Attempt = {
+    ...job,
+    id: next.id,
+    taskId,
+    revision: next.revision,
+    turnIds: [next.id],
+    evidenceIds: [],
+    agent: next.agent,
+    status: "queued",
+  };
+  g.attempts.push(attempt);
+  registerAttempt(g, attempt);
 }
 
 function deliverAnswers(g: Goal, view: Observation) {
@@ -347,16 +352,18 @@ function deliverAnswers(g: Goal, view: Observation) {
     if (task.status !== "waiting" || view.agents[attempt.agent]?.busy) continue;
     const original = g.turns.find((t) => t.id === attempt.id)!;
     const assignment = JSON.parse(original.instruction);
-    const answers = questions.map((q) => ({
-      questionId: q.id,
-      question: q.question,
-      answer: q.answer,
-    }));
+    const answers = g.questions
+      .filter((q) => q.attemptId === attempt.id && q.answer && !q.invalid)
+      .map((q) => ({
+        questionId: q.id,
+        question: q.question,
+        answer: q.answer,
+      }));
     const turn = queue(
       g,
       "worker",
       JSON.stringify({ ...assignment, answers }),
-      view.agents[attempt.agent] ? attempt.agent : undefined,
+      answerWorker(g, attempt, view),
     );
     turn.attemptId = attempt.id;
     attempt.turnIds.push(turn.id);
@@ -455,7 +462,23 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
         );
       continue;
     }
-    collect(g, t, record, now);
+    if (
+      t.role === "worker" &&
+      t.phase === "queued" &&
+      !t.first &&
+      !record?.delivered &&
+      !view.agents[t.agent]
+    ) {
+      // The continuation never reached its session, and observation confirmed
+      // that session is gone. The queued assignment is self-contained.
+      const attempt = g.attempts.find((a) => a.id === t.attemptId)!;
+      t.agent = t.id;
+      t.first = true;
+      attempt.agent = t.agent;
+      g.tasks.find((task) => task.id === attempt.taskId)!.owner = t.agent;
+      t.message = prompt(g, t);
+    }
+    collect(g, t, view, now);
     if (t.phase === "ended") delete t.message;
   }
   if (
