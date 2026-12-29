@@ -30,11 +30,24 @@ export const inspect = z.object({
   id: text.optional(),
   offset: z.number().int().nonnegative().optional(),
 });
+export const ask = z.object({
+  question: text,
+  context: text.optional(),
+  recommendation: text.optional(),
+  blocking: z.boolean().default(true),
+});
+export const answer = z.object({
+  questionId: text,
+  answer: text,
+});
+export type Ask = z.infer<typeof ask>;
+export type Answer = z.infer<typeof answer>;
 export const plan = z.object({
   criteria: z.array(text).min(1).optional(),
   decision: text.optional(),
   skillInstructions: z.record(text, text).optional(),
   inspect: inspect.optional(),
+  answers: z.array(answer).optional(),
   jobs: z.array(job).max(8).default([]),
   evidence: z.array(evidence).default([]),
   wake: z

@@ -42,7 +42,7 @@ export default function contribute(server: PluginServerContext) {
     },
   );
 
-  registerTools(server, engine);
+  registerTools(server, engine, schedule);
 
   function board(): Board {
     return {

@@ -57,6 +57,7 @@ export function prompt(g: Goal, t: Turn) {
       return `You coordinate this goal through independent verification. Delegate implementation exclusively through jobs in your JSON. Never edit projects or home. You cannot close the goal.
 ${rules}
 ${t.first ? coordinatorStart(g) : "Goal: " + id}
+Answer worker questions using answer_question or top-level "answers":[{"questionId":"Q1","answer":"specific decision"}]. If a user decision is essential, direct the worker to report the dependency as blocked for independent verification. Never invent an answer.
 Next step: ${t.instruction}
 Output {"criteria":["..."],"decision":"reason","jobs":[{"taskId":"T1","task":"stable name","brief":"self-contained request with user constraints","scope":"allowed files","criteria":["exact applicable criterion"],"checks":"completion tests","skills":"instructions or none"}],"evidence":[],"ready":false}. Omit criteria unless replacing. Workers see only their job. List new jobs and new evidence only. Revalidate after amendments. Resolve failed, partial or blocked work. Return ready:true without jobs for review. For external checks only add "wake":{"reason":"what to check","seconds":60}. ${evidence}
 ${t.first ? 'Use new T IDs for new tasks. Criteria may reference known active C IDs, decisions by job.decisions (D1 = first decision), and skills by job.skillIds from top-level skillInstructions (name to text). These expand before delivery. Read details only as needed with get_task, get_evidence, get_decision, get_review or list_tasks. If unavailable return only {"inspect":{"tool":"get_evidence","id":"E1"}}. Use nextOffset as offset to continue.' : "Use known C IDs or exact criteria. For details use Goal inbox lookups or return inspect alone."}`;
@@ -64,6 +65,7 @@ ${t.first ? 'Use new T IDs for new tasks. Criteria may reference known active C 
       return `Implement only the bounded assignment below in the project directory. Follow its AGENTS.md and use relevant project skills and settings. Preserve unrelated work. Run the completion checks and return the result via this turn. Report gaps or blocked checks truthfully. Do not publish.
 ${rules}
 Goal: ${id}
+Resolve routine issues yourself. For a consequential ambiguity use ask_coordinator or report_blocker with question, context, recommendation and blocking. End the turn when blocked, or continue independent work. If unavailable, return only {"question":"...","context":"...","recommendation":"...","blocking":true}. After asking, wait for a follow-up turn with answers before submitting your complete report. Never poll.
 Assignment: ${t.instruction}
 Output {"summary":"concise changes or blocker","outcome":"completed","checks":{"passed":0,"failed":0,"skipped":0},"concerns":[],"evidence":[]}. Use observed counts and list skipped, failed or uncertain results explicitly. Use completed only when all assigned checks passed. Otherwise set outcome to partial, blocked, needs_decision or failed and explain the gap. Use the assigned criteria verbatim. If none are supplied, identify the check you performed. ${evidence}`;
     case "verifier":

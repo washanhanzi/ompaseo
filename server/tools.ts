@@ -4,6 +4,7 @@ import {
   type PluginServerContext,
 } from "@getpaseo/plugin/server";
 import { z } from "zod";
+import { ask, answer, type Ask, type Answer } from "../shared/messages.ts";
 import type { Engine } from "./engine.ts";
 import { agentTarget, type Goal } from "./model.ts";
 import { lookup } from "./lookup.ts";
@@ -27,6 +28,15 @@ export function managedTurn(g: Goal | undefined, agent: Caller) {
     turn.host !== "local" ||
     turn.revision !== g.revision ||
     turn.role !== agent.metadata["ompaseo.role"]
+  )
+    return;
+  if (turn.role === "coordinator" && g.coordinator !== turn.agent) return;
+  if (
+    turn.role === "worker" &&
+    !g.tasks.some(
+      (task) =>
+        task.owner === turn.agent && task.attempts.at(-1) === turn.attemptId,
+    )
   )
     return;
   const target = agentTarget(g, turn.role);
@@ -70,7 +80,66 @@ export function goalTools(engine: Engine, goalId: string) {
   );
 }
 
-export function registerTools(server: PluginServerContext, engine: Engine) {
+function questionTools(
+  engine: Engine,
+  goalId: string,
+  role: "worker" | "coordinator",
+  schedule: (id: string) => void,
+) {
+  async function post(
+    agent: Caller,
+    message: { type: "ask"; input: Ask } | { type: "reply"; input: Answer },
+  ) {
+    const turn = managedTurn(engine.goals.get(goalId), agent);
+    if (!turn || turn.role !== role)
+      return { isError: true, text: `No active ${role} turn for this goal.` };
+    let question;
+    try {
+      // Do not wait for delivery or another model while executing a tool.
+      question = await engine.message(goalId, { ...message, turnId: turn.id });
+    } catch {
+      return {
+        isError: true,
+        text: "Could not save this message. Check the question ID and active goal revision.",
+      };
+    }
+    schedule(goalId);
+    return { text: JSON.stringify({ questionId: question.id }) };
+  }
+
+  if (role === "coordinator")
+    return [
+      defineAgentTool({
+        name: "answer_question",
+        description: "Answer a pending worker question by its Q ID.",
+        input: answer,
+        execute: (input, { agent }) => post(agent, { type: "reply", input }),
+      }),
+    ];
+  return [
+    defineAgentTool({
+      name: "ask_coordinator",
+      description:
+        "Ask for a decision about your task. End your turn if blocked, otherwise continue independent work.",
+      input: ask,
+      execute: (input, { agent }) => post(agent, { type: "ask", input }),
+    }),
+    defineAgentTool({
+      name: "report_blocker",
+      description:
+        "Report a dependency preventing further work. State what is needed as a question and end your turn.",
+      input: ask,
+      execute: (input, { agent }) =>
+        post(agent, { type: "ask", input: { ...input, blocking: true } }),
+    }),
+  ];
+}
+
+export function registerTools(
+  server: PluginServerContext,
+  engine: Engine,
+  schedule: (id: string) => void,
+) {
   server.addHook("agent.open.before", async ({ request }) => {
     const id = request.metadata["ompaseo.goal"];
     if (
@@ -79,16 +148,17 @@ export function registerTools(server: PluginServerContext, engine: Engine) {
       !request.capabilities.tools
     )
       return;
-    const g = engine.goals.get(id);
-    if (
-      !g ||
-      g.coordinator !== request.agentId ||
-      agentTarget(g, "coordinator").host !== "local"
-    )
-      return;
-    const tools = goalTools(engine, id).filter(
-      (t) => !request.capabilities.disabledTools.includes(t.name),
-    );
+    const turn = managedTurn(engine.goals.get(id), {
+      id: request.agentId,
+      cwd: request.cwd,
+      workspaceId: request.workspaceId,
+      metadata: request.metadata,
+    });
+    if (!turn || turn.role === "verifier") return;
+    const tools = [
+      ...(turn.role === "coordinator" ? goalTools(engine, id) : []),
+      ...questionTools(engine, id, turn.role, schedule),
+    ].filter((tool) => !request.capabilities.disabledTools.includes(tool.name));
     return { ...request, tools: [...request.tools, ...tools] };
   });
 }

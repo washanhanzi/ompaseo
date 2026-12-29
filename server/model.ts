@@ -7,6 +7,8 @@ import {
 } from "../shared/agents.ts";
 import {
   text,
+  type Answer,
+  type Ask,
   type CheckResults,
   type Evidence,
   type Job,
@@ -70,7 +72,18 @@ export type Task = {
   owner: string;
   revision: number;
   attempts: string[];
-  status: Attempt["status"] | WorkerOutcome | "verified";
+  status: Attempt["status"] | WorkerOutcome | "waiting" | "verified";
+};
+export type Question = Ask & {
+  id: string;
+  attemptId: string;
+  taskId: string;
+  turnId: string;
+  revision: number;
+  answer?: string;
+  deliveryTurnId?: string;
+  reminders?: number;
+  invalid?: string;
 };
 export type IndexedEvidence = Evidence & {
   id: string;
@@ -141,6 +154,7 @@ export type Goal = {
   evidence: IndexedEvidence[];
   decisions: string[];
   skillInstructions: Record<string, string>;
+  questions: Question[];
   coordinator?: string;
   tasks: Task[];
   attempts: Attempt[];
@@ -212,6 +226,7 @@ export function registerAttempt(g: Goal, attempt: Attempt) {
 // Upgrade old snapshots in memory. The next durable write saves the indexes.
 export function normalizeGoal(g: Goal) {
   g.skillInstructions ??= {};
+  g.questions ??= [];
   if (g.tasks) return g;
   g.tasks = [];
   g.criterionIndex = [];
@@ -269,6 +284,7 @@ export function newGoal(
     evidence: [],
     decisions: [],
     skillInstructions: {},
+    questions: [],
     tasks: [],
     attempts: [],
     turns: [],
@@ -307,6 +323,8 @@ export type Control =
   | { type: "answer" | "amend"; text: string };
 export type Event =
   | Control
+  | { type: "ask"; turnId: string; input: Ask }
+  | { type: "reply"; turnId: string; input: Answer }
   | { type: "observe"; now: number; view: Observation }
   | { type: "stop"; agent: string }
   | { type: "workspace"; id: string; cwd: string }

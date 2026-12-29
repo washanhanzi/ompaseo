@@ -57,7 +57,7 @@ export function usageReport(g: Goal) {
     agents: new Set(g.turns.map((t) => t.agent)).size,
     history: g.history ?? [],
     turns: g.turns.map((t) => {
-      const attempt = attempts.get(t.id);
+      const attempt = attempts.get(t.attemptId ?? t.id);
       const review = reviews.get(t.id);
       return {
         id: t.id,

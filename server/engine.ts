@@ -58,7 +58,7 @@ export class Store {
 
 export class Engine {
   readonly goals = new Map<string, Goal>();
-  private readonly locks = new Map<string, Promise<void>>();
+  private readonly locks = new Map<string, Promise<unknown>>();
   private readonly controls = new Map<string, number>();
   private readonly adapter: Adapter;
   private readonly store: Store;
@@ -94,10 +94,25 @@ export class Engine {
 
   run(id: string, control?: Control) {
     if (control) this.controls.set(id, (this.controls.get(id) ?? 0) + 1);
+    return this.serial(id, () => this.step(id, control));
+  }
+
+  // A tool call persists its event without waiting on provider I/O or the
+  // answer. Reconciliation can then deliver through the normal durable outbox.
+  message(id: string, event: Extract<Event, { type: "ask" | "reply" }>) {
+    return this.serial(id, () => {
+      const current = this.goals.get(id);
+      if (!current) throw Error("Unknown goal");
+      const { state, question } = reduce(current, event);
+      if (!question) throw Error("Inactive question");
+      this.save(state);
+      return question;
+    });
+  }
+
+  private serial<T>(id: string, run: () => T | Promise<T>) {
     const previous = this.locks.get(id);
-    const next = (previous ?? Promise.resolve())
-      .catch(() => {})
-      .then(() => this.step(id, control));
+    const next = (previous ?? Promise.resolve()).catch(() => {}).then(run);
     this.locks.set(id, next);
     return next.finally(() => {
       if (this.locks.get(id) === next) this.locks.delete(id);

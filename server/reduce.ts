@@ -1,6 +1,12 @@
-import { readUpdates } from "../shared/messages.ts";
+import { ask, readUpdates } from "../shared/messages.ts";
 import { expandAssignments } from "./assignments.ts";
 import { lookup } from "./lookup.ts";
+import {
+  askQuestion,
+  answerQuestion,
+  openQuestions,
+  questionUpdate,
+} from "./questions.ts";
 import { prompt } from "./prompts.ts";
 import { createHash } from "node:crypto";
 import {
@@ -17,6 +23,7 @@ import {
   type Attempt,
   type Event,
   type Goal,
+  type Question,
   type Observation,
   type Snapshot,
   type Turn,
@@ -91,13 +98,18 @@ function setStatus(g: Goal, attempt: Attempt, status: Attempt["status"]) {
     task.status = attempt.outcome ?? status;
 }
 
-function queue(g: Goal, role: Turn["role"], instruction: string): Turn {
+function queue(
+  g: Goal,
+  role: Turn["role"],
+  instruction: string,
+  worker?: string,
+): Turn {
   const hex = digest([g.id, g.turns.length]).slice(0, 32);
   const id = hex.replace(
     /(.{8})(.{4}).(.{3}).(.{3})(.{12})/,
     "$1-$2-4$3-8$4-$5",
   );
-  const session = role === "coordinator" ? g.coordinator : undefined;
+  const session = role === "coordinator" ? g.coordinator : worker;
   const turn: Turn = {
     id,
     role,
@@ -207,6 +219,14 @@ function collect(
   g.quietSince = undefined;
   const output = agent?.failed ? undefined : agent?.output;
   if (attempt) {
+    const question = ask.safeParse(output).data;
+    if (question && t.revision === g.revision) askQuestion(g, t, question);
+    if (g.questions.some((q) => q.turnId === t.id && !q.invalid)) {
+      // A turn that asked for guidance cannot settle the task. The complete
+      // report arrives after the worker has incorporated the answer.
+      g.tasks.find((task) => task.id === attempt.taskId)!.status = "waiting";
+      return;
+    }
     const data = report.safeParse(output).data;
     attempt.checkResults = data?.checks;
     attempt.concerns = data?.concerns;
@@ -248,6 +268,7 @@ function collect(
     if (!data) return; // A quiet or failed planning turn still gets an independent review.
     if (data.inspect) {
       const mixed =
+        data.answers?.length ||
         data.jobs.length ||
         data.evidence.length ||
         data.ready ||
@@ -267,6 +288,12 @@ function collect(
       g.pending.push(expanded.error);
       return;
     }
+    try {
+      for (const reply of data.answers ?? []) answerQuestion(g, t, reply);
+    } catch (error) {
+      g.pending.push("Correct the answer: " + String(error));
+      return;
+    }
     g.skillInstructions = expanded.skills;
     if (data.criteria && digest(data.criteria) !== digest(g.criteria)) {
       g.criteria = [...new Set(data.criteria)];
@@ -282,7 +309,10 @@ function collect(
       const task = g.tasks.find((t) =>
         job.taskId ? t.id === job.taskId : t.task === job.task,
       );
-      if (task && ["queued", "running", "unknown"].includes(task.status)) {
+      if (
+        task &&
+        ["queued", "running", "unknown", "waiting"].includes(task.status)
+      ) {
         g.pending.push("Already in progress: " + task.id);
         continue;
       }
@@ -305,11 +335,67 @@ function collect(
   }
 }
 
+function deliverAnswers(g: Goal, view: Observation) {
+  const pending = g.questions.filter(
+    (q) => !q.invalid && q.revision === g.revision && !q.deliveryTurnId,
+  );
+  for (const attemptId of new Set(pending.map((q) => q.attemptId))) {
+    const questions = pending.filter((q) => q.attemptId === attemptId);
+    if (questions.some((q) => !q.answer)) continue;
+    const attempt = g.attempts.find((a) => a.id === attemptId)!;
+    const task = g.tasks.find((t) => t.id === attempt.taskId)!;
+    if (task.status !== "waiting" || view.agents[attempt.agent]?.busy) continue;
+    const original = g.turns.find((t) => t.id === attempt.id)!;
+    const assignment = JSON.parse(original.instruction);
+    const answers = questions.map((q) => ({
+      questionId: q.id,
+      question: q.question,
+      answer: q.answer,
+    }));
+    const turn = queue(
+      g,
+      "worker",
+      JSON.stringify({ ...assignment, answers }),
+      view.agents[attempt.agent] ? attempt.agent : undefined,
+    );
+    turn.attemptId = attempt.id;
+    attempt.turnIds.push(turn.id);
+    task.owner = attempt.agent = turn.agent;
+    setStatus(g, attempt, "queued");
+    for (const q of questions) q.deliveryTurnId = turn.id;
+  }
+}
+
+function cancelQuestions(g: Goal, reason: string) {
+  for (const q of g.questions) {
+    if (q.invalid || q.deliveryTurnId) continue;
+    q.invalid = reason;
+    g.pending = g.pending.filter((item) => item !== questionUpdate(q));
+    const attempt = g.attempts.find((a) => a.id === q.attemptId);
+    if (
+      attempt &&
+      !g.turns.some(
+        (t) =>
+          t.attemptId === attempt.id &&
+          (t.phase === "queued" || t.phase === "sent"),
+      )
+    )
+      setStatus(g, attempt, "cancelled");
+  }
+}
+
 function reconcile(g: Goal, view: Observation, now: number): Effect[] {
   g.active = [...view.active];
   if (view.unknown) {
     for (const a of g.attempts)
-      if (!a.result && a.status !== "cancelled") setStatus(g, a, "unknown");
+      if (a.status === "running" || a.status === "queued") {
+        if (
+          !g.tasks.some(
+            (task) => task.id === a.taskId && task.status === "waiting",
+          )
+        )
+          setStatus(g, a, "unknown");
+      }
     g.quietSince = undefined;
     g.status = g.activeReview ? "VERIFYING" : "WAITING";
     g.reason = view.unknown;
@@ -323,6 +409,12 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
     stopped.phase = "void";
     const a = g.attempts.find((a) => a.id === stopped.attemptId);
     if (a) setStatus(g, a, "cancelled");
+    if (a)
+      for (const q of g.questions)
+        if (q.turnId === stopped.id) {
+          q.invalid = "Worker stopped";
+          g.pending = g.pending.filter((item) => item !== questionUpdate(q));
+        }
     pause(g, "Agent stopped by user");
     return [];
   }
@@ -335,6 +427,7 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
   }
   if (g.permission) {
     g.permission = false;
+    g.status = "RUNNING";
     g.pending.push("Permission request resolved. Check the result.");
   }
   if (view.stalled) {
@@ -354,7 +447,12 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
       if (job) setStatus(g, job, "cancelled");
       // An unsent update may also contain earlier amendments or worker results.
       if (t.role === "coordinator" && !t.first)
-        g.pending.unshift(...readUpdates(t.instruction));
+        g.pending.unshift(
+          ...readUpdates(t.instruction).filter(
+            (item) =>
+              !g.questions.some((q) => q.invalid && item === questionUpdate(q)),
+          ),
+        );
       continue;
     }
     collect(g, t, record, now);
@@ -379,6 +477,7 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
     g.wake = undefined;
   }
 
+  deliverAnswers(g, view);
   const frozen = snapshot(g, view.tree);
   const current = g.reviews.find((r) => r.id === g.activeReview);
   if (current) {
@@ -410,6 +509,20 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
       .filter((t) => !view.agents[t.agent]?.busy)
       .map((turn) => ({ type: "send", turn }));
   }
+  if (!busy && !g.pending.length && !g.wake && openQuestions(g).length) {
+    const outstanding = openQuestions(g);
+    if (outstanding.some((q) => (q.reminders ?? 0) >= 2)) {
+      pause(
+        g,
+        "Coordinator did not answer a worker question. Resume or amend the goal.",
+      );
+      return [];
+    }
+    for (const q of outstanding) {
+      q.reminders = (q.reminders ?? 0) + 1;
+      g.pending.push(questionUpdate(q));
+    }
+  }
   // Batch ordinary reports. Controls, failed workers and timed checks can
   // require a decision while other workers are still running.
   const batching =
@@ -436,7 +549,13 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
       },
     ];
   }
-  if (busy || sent.length || g.active.length || g.wake) {
+  if (
+    busy ||
+    sent.length ||
+    g.active.length ||
+    g.wake ||
+    g.questions.some((q) => !q.invalid && !q.deliveryTurnId)
+  ) {
     g.quietSince = undefined;
     g.status = busy ? "RUNNING" : "WAITING";
     g.reason = busy
@@ -490,7 +609,7 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
 export function reduce(
   state: Goal,
   event: Event,
-): { state: Goal; effects: Effect[] } {
+): { state: Goal; effects: Effect[]; question?: Question } {
   const g = normalizeGoal(structuredClone(state));
   let effects: Effect[] = [];
   if (g.status === "CANCELLED") {
@@ -500,6 +619,22 @@ export function reduce(
       effects = g.stops.map((s) => ({ type: "stop", ...s }));
   } else if (g.status !== "DONE")
     switch (event.type) {
+      case "ask":
+      case "reply": {
+        const turn = g.turns.find((t) => t.id === event.turnId);
+        if (
+          !turn ||
+          !["sent", "queued"].includes(turn.phase) ||
+          g.status === "PAUSED" ||
+          g.status === "BLOCKED"
+        )
+          throw Error("Inactive turn");
+        const question =
+          event.type === "ask"
+            ? askQuestion(g, turn, event.input)
+            : answerQuestion(g, turn, event.input);
+        return { state: g, effects, question };
+      }
       case "observe":
         if (g.status !== "PAUSED" && (g.status !== "BLOCKED" || g.permission))
           effects = reconcile(g, event.view, event.now);
@@ -524,6 +659,7 @@ export function reduce(
             t.phase = "void";
           }
         for (const a of g.attempts) if (!a.result) setStatus(g, a, "cancelled");
+        cancelQuestions(g, "Cancelled");
         invalidate(g, "Cancelled");
         g.status = "CANCELLED";
         g.reason = "Cancelled by user";
@@ -537,6 +673,7 @@ export function reduce(
       case "resume":
         if (g.status === "PAUSED") {
           g.errors = g.stalls = 0;
+          for (const q of openQuestions(g)) q.reminders = 0;
           g.correction = undefined;
           g.status = "RUNNING";
           g.pending.push(
@@ -547,6 +684,7 @@ export function reduce(
       case "answer":
       case "amend":
         if (event.type === "answer" && g.status !== "BLOCKED") break;
+        cancelQuestions(g, "Goal revised");
         invalidate(g, "Goal revised");
         g.revision++;
         g.amendments.push(event.text);

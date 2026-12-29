@@ -1,5 +1,7 @@
 import { z } from "zod";
 import {
+  ask,
+  answer,
   job,
   plan,
   report,
@@ -135,9 +137,13 @@ export function readPrompt(original: string): Message | undefined {
     };
   }
   if (worker) {
-    const task = job.safeParse(
-      json(original.match(/\nAssignment: (.+)\nOutput /)?.[1] ?? ""),
-    ).data;
+    const task = job
+      .extend({
+        answers: z.array(answer.extend({ question: z.string() })).optional(),
+      })
+      .safeParse(
+        json(original.match(/\nAssignment: (.+)\nOutput /)?.[1] ?? ""),
+      ).data;
     if (!task) return;
     return {
       ...base,
@@ -145,6 +151,10 @@ export function readPrompt(original: string): Message | undefined {
       title: task.task,
       body: task.brief,
       details: [
+        ...(task.answers ?? []).map((a) => ({
+          label: a.question,
+          text: a.answer,
+        })),
         { label: "Scope", text: task.scope },
         { label: "Checks", text: task.checks },
         { label: "Skills", text: task.skills },
@@ -202,6 +212,22 @@ export function readReply(
         ...evidence(result.evidence),
       ],
     };
+  }
+  if ("question" in data && !("verdict" in data)) {
+    const q = ask.safeParse(data).data;
+    if (q)
+      return {
+        role: "worker",
+        original,
+        title: q.blocking ? "Waiting for coordinator" : "Worker question",
+        body: q.question,
+        details: [
+          ...(q.context ? [{ label: "Context", text: q.context }] : []),
+          ...(q.recommendation
+            ? [{ label: "Recommendation", text: q.recommendation }]
+            : []),
+        ],
+      };
   }
   if ("summary" in data && "evidence" in data) {
     const result = report.safeParse(data).data;
