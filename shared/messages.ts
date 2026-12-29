@@ -84,7 +84,8 @@ export const report = z.object({
   evidence: z.array(evidence),
 });
 
-// A report can claim completion while still blocking dependent tasks.
+// Notes alone do not contradict explicit completion. Legacy reports lack
+// an outcome, so keep escalating their concerns as partial work.
 export function reportOutcome({
   outcome,
   checks,
@@ -92,7 +93,7 @@ export function reportOutcome({
 }: z.infer<typeof report>) {
   if (
     (!outcome || outcome === "completed") &&
-    (checks?.failed || checks?.skipped || concerns?.length)
+    (checks?.failed || checks?.skipped || (!outcome && concerns?.length))
   )
     return "partial";
   return outcome;

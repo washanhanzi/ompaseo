@@ -164,3 +164,55 @@ test("an unstarted retry supersedes the previous successful result for downstrea
   assert.match(downstream.instruction, /New contract/);
   assert.doesNotMatch(downstream.instruction, /Old contract/);
 });
+
+test("notes on successful work survive restart without discarding the coordinator's dependent jobs", async (t) => {
+  const { fake, tick, restart, goal } = setup(t);
+  await tick();
+  fake.finish({
+    reviewWhenComplete: true,
+    jobs: [job("T1"), job("T2", ["T1"]), job("T3", ["T2"])],
+  });
+  await tick();
+  for (const id of ["T1", "T2", "T3"]) {
+    const worker = fake.sent.at(-1)!;
+    assert.equal(worker.role, "worker");
+    assert.equal(JSON.parse(worker.instruction).taskId, id);
+    fake.finish({
+      ...completed(id + " passed"),
+      concerns: ["Existing warning in " + id],
+    });
+    await tick();
+    restart();
+  }
+  const update = fake.sent.at(-1)!;
+  assert.deepEqual(
+    fake.sent.map((t) => t.role),
+    ["coordinator", "worker", "worker", "worker", "coordinator"],
+  );
+  for (const id of ["T1", "T2", "T3"])
+    assert.ok(update.instruction.includes("Existing warning in " + id));
+  assert.equal(goal().reviews.length, 0);
+  fake.finish({ ready: true });
+  await tick();
+  assert.equal(fake.sent.at(-1)!.role, "verifier");
+});
+
+for (const check of ["failed", "skipped"]) {
+  test(
+    "a " +
+      check +
+      " check blocks dependent jobs even if the worker claims completion",
+    async (t) => {
+      const { fake, tick, goal } = setup(t);
+      await tick();
+      fake.finish({ jobs: [job("T1"), job("T2", ["T1"])] });
+      await tick();
+      const report = completed("Build finished");
+      fake.finish({ ...report, checks: { ...report.checks, [check]: 1 } });
+      await tick();
+      assert.equal(goal().attempts.length, 1);
+      assert.equal(fake.sent.at(-1)!.role, "coordinator");
+      assert.equal(goal().tasks[0].status, "partial");
+    },
+  );
+}

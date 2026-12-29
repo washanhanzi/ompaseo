@@ -277,6 +277,7 @@ function collect(g: Goal, t: Turn, view: Observation, now: number) {
     const claimed = new Set(data?.evidence.map((e) => e.criterion));
     const compact =
       attempt.outcome === "completed" &&
+      !attempt.concerns?.length &&
       attempt.revision === g.revision &&
       attempt.result.length > 800;
     g.pending.push({
@@ -686,7 +687,9 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
       (item) =>
         typeof item !== "string" &&
         item.goalRevision === g.revision &&
-        item.outcome === "completed",
+        item.outcome === "completed" &&
+        // Let the coordinator assess notes once the planned jobs finish.
+        !item.concerns?.length,
     ) &&
     g.tasks.every(
       (task) => task.revision !== g.revision || task.status === "completed",
