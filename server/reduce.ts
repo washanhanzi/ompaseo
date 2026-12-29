@@ -212,15 +212,6 @@ function finishReview(
         if (task.revision === g.revision && task.status === "completed")
           task.status = "verified";
       break;
-    case "NEEDS_USER":
-      g.status = "BLOCKED";
-      g.reason = [
-        result.question,
-        result.dependency,
-        result.why_blocked,
-        result.findings[0].next_action,
-      ].join(" ");
-      break;
     case "REWORK":
       g.status = "RUNNING";
       g.reason = "Independent review requested changes";
@@ -803,7 +794,7 @@ export function reduce(
         return { state: g, effects, question };
       }
       case "observe":
-        if (g.status !== "PAUSED" && (g.status !== "BLOCKED" || g.permission))
+        if (g.status !== "PAUSED")
           effects = reconcile(g, event.view, event.now);
         break;
       case "workspace":
@@ -849,16 +840,13 @@ export function reduce(
           );
         }
         break;
-      case "answer":
       case "amend":
-        if (event.type === "answer" && g.status !== "BLOCKED") break;
         g.backlog = [];
         cancelQuestions(g, "Goal revised");
         invalidate(g, "Goal revised");
         g.allowScopedRework = g.reviewWhenComplete = false;
         g.revision++;
         g.amendments.push(event.text);
-        if (event.type === "answer") g.pending.push(g.reason);
         g.pending.push("User " + event.type + ": " + event.text);
         g.correction = undefined;
         g.stalls = 0;

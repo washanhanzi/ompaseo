@@ -249,6 +249,16 @@ export function normalizeGoal(g: Goal) {
   g.skillInstructions ??= {};
   g.backlog ??= [];
   g.questions ??= [];
+  // A legacy non-permission block was waiting for a human decision.
+  // Preserve its context and return it to the coordinator once.
+  if (g.status === "BLOCKED" && !g.permission) {
+    g.pending.push(
+      "Resolve the previous dependency autonomously within existing authority. " +
+        g.reason,
+    );
+    g.status = "RUNNING";
+    g.reason = "Replanning dependency";
+  }
   if (g.tasks) return g;
   g.tasks = [];
   g.criterionIndex = [];
@@ -342,8 +352,7 @@ export type Observation = {
   permission?: string;
 };
 export type Control =
-  | { type: "pause" | "resume" | "cancel" }
-  | { type: "answer" | "amend"; text: string };
+  { type: "pause" | "resume" | "cancel" } | { type: "amend"; text: string };
 export type Event =
   | Control
   | { type: "ask"; turnId: string; input: Ask }

@@ -165,12 +165,7 @@ export class Engine {
       return effects;
     };
     if (control) apply(control);
-    if (
-      goal.status === "PAUSED" ||
-      goal.status === "DONE" ||
-      (goal.status === "BLOCKED" && !goal.permission)
-    )
-      return;
+    if (goal.status === "PAUSED" || goal.status === "DONE") return;
     // Persist the workspace ID before queueing any turn, including after a restart.
     if (
       goal.workspaceSource &&

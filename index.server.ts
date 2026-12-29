@@ -77,8 +77,7 @@ export default function contribute(server: PluginServerContext) {
       !g ||
       g.status === "DONE" ||
       g.status === "PAUSED" ||
-      (g.status === "CANCELLED" && !g.stops.length) ||
-      (g.status === "BLOCKED" && !g.permission)
+      (g.status === "CANCELLED" && !g.stops.length)
     )
       return;
     // Keep the earliest deadline even when a host streams continuous changes.

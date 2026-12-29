@@ -114,7 +114,7 @@ export const control = defineRpc({
     id: text,
     action: z.union([
       z.object({ type: z.enum(["pause", "resume", "cancel"]) }),
-      z.object({ type: z.enum(["amend", "answer"]), text }),
+      z.object({ type: z.literal("amend"), text }),
     ]),
   }),
   output: z.boolean(),

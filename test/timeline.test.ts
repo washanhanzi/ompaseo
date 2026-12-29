@@ -85,13 +85,10 @@ test("ordinary messages and ambiguous JSON stay visible", () => {
   assert.equal(result?.body, "Review it");
 });
 
-test("a blocked review surfaces the question and keeps the corrective action", () => {
+test("a dependency returns the gap and corrective action to the coordinator", () => {
   const result = readReply(
     JSON.stringify({
-      verdict: "NEEDS_USER",
-      question: "Which account should we use?",
-      dependency: "CI",
-      why_blocked: "No account",
+      verdict: "REWORK",
       findings: [
         {
           criterion: "Build",
@@ -103,7 +100,7 @@ test("a blocked review surfaces the question and keeps the corrective action", (
     }),
     "complete",
   );
-  assert.equal(result?.body, "Which account should we use?");
+  assert.equal(result?.body, "Missing run");
   assert.ok(result.details.some((d) => d.text.includes("Rerun CI")));
 });
 

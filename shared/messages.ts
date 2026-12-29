@@ -162,20 +162,13 @@ const gaps = z
 export const verdict = z.discriminatedUnion("verdict", [
   z.object({
     verdict: z.literal("PASS"),
-    question: z.null(),
+    question: z.null().optional(),
     findings: z.array(satisfied).min(1),
   }),
   z.object({
     verdict: z.literal("REWORK"),
     findings: gaps,
-    question: z.null(),
-  }),
-  z.object({
-    verdict: z.literal("NEEDS_USER"),
-    findings: gaps,
-    question: text,
-    dependency: text,
-    why_blocked: text,
+    question: z.null().optional(),
   }),
 ]);
 export type Verdict = z.infer<typeof verdict>;

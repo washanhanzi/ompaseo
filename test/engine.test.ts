@@ -213,7 +213,7 @@ for (const mode of ["amend", "pause", "cancel", "edit", "work"] as const)
     if (mode === "cancel") assert.ok(fake.stopped.includes(fake.sent[1].agent));
   });
 
-test("invalid or unevidenced PASS retries, concrete blocker waits for an answer", async (t) => {
+test("invalid or unevidenced PASS retries and dependencies return to planning", async (t) => {
   const { fake, tick, goal, settle } = setup(t);
   await tick();
   fake.finish();
@@ -224,18 +224,30 @@ test("invalid or unevidenced PASS retries, concrete blocker waits for an answer"
     await settle();
     assert.equal(goal().status, "VERIFYING");
   }
-  fake.finish({
-    verdict: "NEEDS_USER",
-    findings: [gap],
-    question: "Which account?",
-    dependency: "signing account",
-    why_blocked: "Owner access required",
-  });
-  await settle();
-  assert.equal(goal().status, "BLOCKED");
-  await tick({ type: "answer", text: "Use staging" });
-  assert.match(fake.sent.at(-1)!.instruction, /Use staging/);
-  assert.match(fake.sent.at(-1)!.instruction, /Which account/);
+  fake.finish(reject);
+  await tick();
+  assert.equal(goal().status, "RUNNING");
+  assert.equal(fake.sent.at(-1)!.role, "coordinator");
+  assert.match(fake.sent.at(-1)!.instruction, /create it/);
+});
+
+test("legacy blocked goals replan once across restarts without granting permission", async (t) => {
+  const { engine, restart, goal, fake } = setup(t);
+  const saved = {
+    ...goal(),
+    id: "legacy",
+    status: "BLOCKED" as const,
+    reason: "missing account",
+    pending: [],
+  };
+  engine().add(saved);
+  restart();
+  await engine().run("legacy");
+  restart();
+  await engine().run("legacy");
+  assert.equal(fake.sent.length, 1);
+  assert.match(fake.sent[0].instruction, /missing account/);
+  assert.equal(engine().goals.get("legacy")!.revision, 1);
 });
 
 test("a lost coordinator is reconstructed with live worker references", async (t) => {

@@ -118,7 +118,6 @@ export function GoalRow({
   const [error, fail] = useState("");
   const [saving, save] = useState(false);
   const blocked = g.status === "BLOCKED";
-  const question = blocked && !g.permission;
   const paused = g.status === "PAUSED";
   const color =
     g.status === "DONE"
@@ -129,7 +128,7 @@ export function GoalRow({
           ? c.foregroundMuted
           : c.accent;
   const status = blocked
-    ? "Needs input"
+    ? "Permission pending"
     : g.status[0] + g.status.slice(1).toLowerCase();
   const act = async (action: Parameters<typeof change>[0]["action"]) => {
     fail("");
@@ -297,9 +296,9 @@ export function GoalRow({
           )}
           {!resolved(g) && (
             <>
-              {(question || amending) && (
+              {amending && (
                 <TextInput
-                  accessibilityLabel={question ? "Answer" : "Amendment"}
+                  accessibilityLabel="Amendment"
                   multiline
                   style={{
                     padding: 12,
@@ -313,11 +312,7 @@ export function GoalRow({
                   value={text}
                   onChangeText={edit}
                   editable={!saving}
-                  placeholder={
-                    question
-                      ? "Answer the question above"
-                      : "Add a requirement or correction"
-                  }
+                  placeholder="Add a requirement or correction"
                   placeholderTextColor={c.foregroundMuted}
                 />
               )}
@@ -338,25 +333,21 @@ export function GoalRow({
                   </>
                 ) : (
                   <>
-                    {question || amending ? (
+                    {amending ? (
                       <Button
                         {...button}
                         disabled={saving || !text.trim()}
-                        label={question ? "Answer" : "Save amendment"}
+                        label="Save amendment"
                         variant="primary"
-                        onPress={() =>
-                          act({ type: question ? "answer" : "amend", text })
-                        }
+                        onPress={() => act({ type: "amend", text })}
                       />
                     ) : null}
-                    {!question && (
-                      <Button
-                        {...button}
-                        label={amending ? "Close" : "Amend"}
-                        icon={amending ? "X" : "Pencil"}
-                        onPress={() => amend(!amending)}
-                      />
-                    )}
+                    <Button
+                      {...button}
+                      label={amending ? "Close" : "Amend"}
+                      icon={amending ? "X" : "Pencil"}
+                      onPress={() => amend(!amending)}
+                    />
                     <Button
                       {...button}
                       icon={paused ? "Play" : "Pause"}

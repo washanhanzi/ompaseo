@@ -25,7 +25,6 @@ const streaming = {
 const titles = {
   PASS: "Verification passed",
   REWORK: "Changes requested",
-  NEEDS_USER: "Input needed",
 };
 
 const identity = z.object({ goalId: z.string().min(1) });
@@ -40,7 +39,7 @@ export const message = z.object({
   goalId: z.string().optional(),
   title: z.string(),
   streaming: z.boolean().optional(),
-  verdict: z.enum(["PASS", "REWORK", "NEEDS_USER"]).optional(),
+  verdict: z.enum(["PASS", "REWORK"]).optional(),
   body: z.string(),
   details: z.array(z.object({ label: z.string(), text: z.string() })),
   original: z.string(),
@@ -376,12 +375,7 @@ export function readReply(
           (review.findings.length === 1
             ? " criterion checked"
             : " criteria checked")
-        : (review.question ?? review.findings.map((f) => f.gap).join("\n")),
-    details: [
-      ...(review.verdict === "NEEDS_USER"
-        ? [{ label: review.dependency, text: review.why_blocked }]
-        : []),
-      ...reviewDetails(review),
-    ],
+        : review.findings.map((f) => f.gap).join("\n"),
+    details: [...reviewDetails(review)],
   };
 }
