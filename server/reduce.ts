@@ -3,7 +3,12 @@ import { expandAssignments } from "./assignments.ts";
 import { coordinatorInstruction, wakeReason } from "./updates.ts";
 import { selectWorker, answerWorker, contextFull } from "./sessions.ts";
 import { scopedCorrection, reviewOwners } from "./review.ts";
-import { validateJobs, eligibleJobs, blockedJobs } from "./scheduler.ts";
+import {
+  dependentTasks,
+  validateJobs,
+  eligibleJobs,
+  blockedJobs,
+} from "./scheduler.ts";
 import { recordLookup } from "./lookup.ts";
 import {
   askQuestion,
@@ -44,8 +49,10 @@ function snapshot(g: Goal, tree: string): Snapshot {
   // Collapse retries of the same task. Attempt IDs, messages and verifier activity are not work.
   const tasks = g.tasks.map((t) => [t.id, t.status]);
   const { revision, criteriaRevision, evidenceRevision, criteria } = g;
+  const evidence = currentEvidence(g);
   const key = digest([
-    "revision-scoped-evidence-v2",
+    evidence.map((e) => e.id),
+    "attempt-scoped-evidence-v3",
     revision,
     criteriaRevision,
     evidenceRevision,
@@ -58,7 +65,7 @@ function snapshot(g: Goal, tree: string): Snapshot {
     criteriaRevision,
     evidenceRevision,
     criteria,
-    evidence: currentEvidence(g),
+    evidence,
     tree,
   };
 }
@@ -70,7 +77,9 @@ function index(g: Goal, additions: Evidence[], turn: Turn, attempt?: Attempt) {
     JSON.stringify([e.criterion, e.path, e.revision, e.check]);
   const entries = new Map(
     g.evidence
-      .filter((e) => e.goalRevision === goalRevision)
+      .filter(
+        (e) => e.goalRevision === goalRevision && !!e.taskId === !!attempt,
+      )
       .map((e) => [key(e), e]),
   );
   const before = g.evidence.length;
@@ -394,6 +403,9 @@ function dispatchJob(g: Goal, job: Job, view: Observation) {
     g.pending.push("Worker still busy: " + task.id);
     return;
   }
+  if (task)
+    for (const downstream of dependentTasks(g, taskId))
+      downstream.status = "stale";
   const session = selectWorker(g, taskId, job, view);
   const dependencies = job.dependsOn?.map((id) => {
     const prior = g.attempts.findLast((a) => a.taskId === id)!;

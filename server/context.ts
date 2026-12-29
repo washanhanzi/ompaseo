@@ -1,4 +1,4 @@
-import type { Goal } from "./model.ts";
+import { currentEvidence, type Goal } from "./model.ts";
 
 const targetBytes = 32 * 1024;
 
@@ -9,8 +9,7 @@ function evidenceHints(g: Goal) {
       { count: 0, latestId: undefined as string | undefined },
     ]),
   );
-  for (const e of g.evidence) {
-    if (e.goalRevision !== g.revision) continue;
+  for (const e of currentEvidence(g)) {
     const hint = hints.get(e.criterion);
     if (hint) {
       hint.count++;

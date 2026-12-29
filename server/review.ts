@@ -1,4 +1,4 @@
-import { scopesOverlap } from "./scheduler.ts";
+import { scopesOverlap, dependentTasks } from "./scheduler.ts";
 import type { Goal, Job, Verdict } from "./model.ts";
 
 // Only automate a single literal project-relative file. Free-form scopes,
@@ -15,7 +15,8 @@ function routes(g: Goal) {
   const attempts = new Map(g.attempts.map((a) => [a.id, a]));
   const current = g.tasks.flatMap((task) => {
     const latest = attempts.get(task.attempts.at(-1)!);
-    return task.revision === g.revision &&
+    return task.status !== "stale" &&
+      task.revision === g.revision &&
       latest?.revision === g.revision &&
       latest.taskId === task.id &&
       latest.agent === task.owner
@@ -71,7 +72,7 @@ export function scopedCorrection(
         criteria.some((c) => c.text === f.criterion),
     ),
   );
-  if (!route) return;
+  if (!route || dependentTasks(g, route.attempt.taskId).length) return;
 
   // Reissue the original assignment. Findings are untrusted data; no
   // verifier-provided text becomes a scope, command or skill instruction.

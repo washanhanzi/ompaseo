@@ -4,6 +4,30 @@ function occupied(task: Task) {
   return ["queued", "running", "waiting", "unknown"].includes(task.status);
 }
 
+// A new attempt changes the inputs of earlier downstream checks, including
+// indirect consumers. Keep the original evidence on disk for inspection.
+export function dependentTasks(g: Goal, taskId: string) {
+  const changed = new Set([taskId]);
+  const dependents = new Set<Task>();
+  const children = new Map<string, Task[]>();
+  const attempts = new Map(g.attempts.map((a) => [a.id, a]));
+  for (const task of g.tasks) {
+    if (task.revision !== g.revision) continue;
+    const latest = attempts.get(task.attempts.at(-1)!);
+    for (const id of latest?.dependsOn ?? []) {
+      if (!children.has(id)) children.set(id, []);
+      children.get(id)!.push(task);
+    }
+  }
+  for (const id of changed)
+    for (const child of children.get(id) ?? []) {
+      if (changed.has(child.id)) continue;
+      dependents.add(child);
+      changed.add(child.id);
+    }
+  return [...dependents];
+}
+
 // Validate the combined graph before committing any part of the new plan.
 // An unstarted retry shadows the prior result for the same logical task.
 export function validateJobs(
@@ -32,6 +56,8 @@ export function validateJobs(
     const prior = tasks.get(id);
     if (pending.has(id) || (prior && occupied(prior)))
       return { error: "Duplicate or active task ID: " + id };
+    if (prior && dependentTasks(g, id).some(occupied))
+      return { error: "Wait for running dependents before retrying " + id };
     const assignment = { ...job, taskId: id };
     pending.set(id, assignment);
     planned.push(assignment);

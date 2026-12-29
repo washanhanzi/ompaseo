@@ -74,7 +74,7 @@ export type Task = {
   owner: string;
   revision: number;
   attempts: string[];
-  status: Attempt["status"] | WorkerOutcome | "waiting" | "verified";
+  status: Attempt["status"] | WorkerOutcome | "waiting" | "stale" | "verified";
 };
 export type Question = Ask & {
   id: string;
@@ -196,8 +196,19 @@ export type Goal = {
 
 export function currentEvidence(g: Goal) {
   const active = new Set(g.criteria);
+  const attempts = new Map(g.attempts.map((a) => [a.id, a]));
+  const current = new Set(
+    g.tasks.flatMap((t) =>
+      t.status === "stale"
+        ? []
+        : (attempts.get(t.attempts.at(-1)!)?.evidenceIds ?? []),
+    ),
+  );
   return g.evidence.filter(
-    (e) => e.goalRevision === g.revision && active.has(e.criterion),
+    (e) =>
+      e.goalRevision === g.revision &&
+      active.has(e.criterion) &&
+      (!e.taskId || current.has(e.id)),
   );
 }
 
