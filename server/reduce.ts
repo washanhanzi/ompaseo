@@ -1,4 +1,9 @@
-import { ask, readUpdates } from "../shared/messages.ts";
+import {
+  ask,
+  readUpdates,
+  reportOutcome,
+  updatePrefix,
+} from "../shared/messages.ts";
 import { expandAssignments } from "./assignments.ts";
 import { coordinatorInstruction, wakeReason } from "./updates.ts";
 import { selectWorker, answerWorker, contextFull } from "./sessions.ts";
@@ -233,10 +238,7 @@ function finishReview(
         }
       }
       g.reviewWhenComplete = false;
-      g.pending.push(
-        "Address these specific gaps, preserve valid work and rerun affected checks. " +
-          JSON.stringify(result.findings),
-      );
+      g.pending.push(updatePrefix.rework + JSON.stringify(result.findings));
   }
 }
 
@@ -267,12 +269,7 @@ function collect(g: Goal, t: Turn, view: Observation, now: number) {
     const data = report.safeParse(output).data;
     attempt.checkResults = data?.checks;
     attempt.concerns = data?.concerns;
-    attempt.outcome = data ? data.outcome : "failed";
-    if (
-      (attempt.outcome === "completed" || !attempt.outcome) &&
-      (data?.checks?.failed || data?.checks?.skipped || data?.concerns?.length)
-    )
-      attempt.outcome = "partial";
+    attempt.outcome = data ? reportOutcome(data) : "failed";
     const status = data ? "reported" : "failed";
     setStatus(g, attempt, status);
     attempt.result = data?.summary ?? "Worker stopped without a valid report";
@@ -603,7 +600,7 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
     if (failed.length) {
       g.backlog = g.backlog.filter((job) => !failed.includes(job));
       g.pending.push(
-        "Prerequisites failed. Replan these unscheduled tasks: " +
+        updatePrefix.dependencies +
           JSON.stringify(
             failed.map(({ taskId, dependsOn }) => ({ taskId, dependsOn })),
           ),
@@ -757,7 +754,7 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
             turn: queue(
               g,
               "coordinator",
-              "Still missing evidence. " + JSON.stringify(findings),
+              updatePrefix.stalled + JSON.stringify(findings),
             ),
           },
         ];

@@ -5,9 +5,15 @@ import {
   job,
   plan,
   report,
+  reportOutcome,
   readUpdates,
   verdict,
+  updatePrefix,
+  type Ask,
+  type CheckResults,
   type Evidence,
+  type Updates,
+  type Verdict,
 } from "../shared/messages.ts";
 
 const streaming = {
@@ -60,6 +66,103 @@ function evidence(items: Evidence[]) {
   }));
 }
 
+function reportDetails(checks?: CheckResults, concerns?: string[]) {
+  return [
+    ...(checks
+      ? [
+          {
+            label: "Checks",
+            text: `${checks.passed} passed, ${checks.failed} failed, ${checks.skipped} skipped`,
+          },
+        ]
+      : []),
+    ...(concerns ?? []).map((text) => ({ label: "Concern", text })),
+  ];
+}
+
+function questionDetails(q: Ask) {
+  return [
+    ...(q.context ? [{ label: "Context", text: q.context }] : []),
+    ...(q.recommendation
+      ? [{ label: "Recommendation", text: q.recommendation }]
+      : []),
+  ];
+}
+
+function reviewDetails(review: Verdict) {
+  return review.findings.map((f) => ({
+    label: f.criterion,
+    text: [f.evidence, f.gap, f.next_action].filter(Boolean).join("\n"),
+  }));
+}
+
+type Update = Pick<Message, "title" | "body" | "details">;
+
+function coordinatorUpdate(item: Updates[number]): Update {
+  if (typeof item !== "string")
+    return {
+      title: item.task,
+      body: item.summary,
+      details: [
+        ...evidence(item.evidence ?? []),
+        ...(item.evidenceIds?.length
+          ? [{ label: "Evidence", text: item.evidenceIds.join(", ") }]
+          : []),
+        ...reportDetails(item.checks, item.concerns),
+      ],
+    };
+
+  if (item.startsWith(updatePrefix.question)) {
+    const q = ask
+      .extend({ taskId: z.string(), questionId: z.string() })
+      .safeParse(json(item.slice(updatePrefix.question.length))).data;
+    if (q)
+      return {
+        title: `Worker question ${q.questionId} · ${q.taskId}`,
+        body: q.question,
+        details: questionDetails(q),
+      };
+  }
+  if (item.startsWith(updatePrefix.dependencies)) {
+    const tasks = z
+      .array(job.pick({ taskId: true, dependsOn: true }).required())
+      .safeParse(json(item.slice(updatePrefix.dependencies.length))).data;
+    if (tasks)
+      return {
+        title: "Prerequisites failed",
+        body: "Replan " + tasks.map((t) => t.taskId).join(", "),
+        details: tasks.map((t) => ({
+          label: t.taskId,
+          text: "Depends on " + t.dependsOn.join(", "),
+        })),
+      };
+  }
+  const rework = item.startsWith(updatePrefix.rework);
+  if (rework || item.startsWith(updatePrefix.stalled)) {
+    const review = verdict.safeParse(
+      rework
+        ? {
+            verdict: "REWORK",
+            findings: json(item.slice(updatePrefix.rework.length)),
+            question: null,
+          }
+        : json(item.slice(updatePrefix.stalled.length)),
+    ).data;
+    if (review?.verdict === "REWORK")
+      return {
+        title: rework ? titles.REWORK : "Still missing evidence",
+        body: review.findings.map((f) => f.gap).join("\n"),
+        details: reviewDetails(review),
+      };
+  }
+  const legacy = item.match(/^([^\n]+?) \(reported\): ([\s\S]+)$/);
+  return {
+    title: legacy?.[1] ?? "Next step",
+    body: legacy?.[2] ?? item,
+    details: [],
+  };
+}
+
 export function readPrompt(original: string): Message | undefined {
   const coordinator = original.startsWith(
     "You coordinate this goal through independent verification.",
@@ -89,51 +192,36 @@ export function readPrompt(original: string): Message | undefined {
       /\nNext step: ([\s\S]+)\nOutput \{"criteria":/,
     )?.[1];
     if (!step) return;
-    const batch = readUpdates(step);
-    if (batch.some((item) => typeof item !== "string")) {
-      const single = batch.length === 1 ? batch[0] : undefined;
+    if (context && step === "Plan and begin this goal.")
       return {
         ...base,
         role: "coordinator",
-        title: single && typeof single !== "string" ? single.task : "Updates",
-        body: batch
-          .map((item) => {
-            if (typeof item === "string") return item;
-            return single
-              ? item.summary
-              : item.task +
-                  " (" +
-                  (item.outcome ?? item.status) +
-                  "): " +
-                  item.summary;
-          })
-          .join("\n"),
-        details: batch.flatMap((item) =>
-          typeof item === "string"
-            ? []
-            : [
-                ...evidence(item.evidence ?? []),
-                ...(item.evidenceIds?.length
-                  ? [{ label: "Evidence", text: item.evidenceIds.join(", ") }]
-                  : []),
-                ...(item.concerns ?? []).map((text) => ({
-                  label: "Concern",
-                  text,
-                })),
-              ],
-        ),
+        title: "Goal",
+        body: context.request,
+        details: changes,
       };
-    }
-    const initial = context && step === "Plan and begin this goal.";
-    const update = step.match(/^([^\n]+?) \(reported\): ([\s\S]+)$/);
+    const batch = readUpdates(step);
+    const updates = batch.map(coordinatorUpdate);
+    const single = updates.length === 1 ? updates[0] : undefined;
     return {
       ...base,
       role: "coordinator",
-      title: initial ? "Goal" : (update?.[1] ?? "Next step"),
-      body: initial ? context.request : (update?.[2] ?? batch.join("\n")),
-      details: initial
-        ? changes
-        : [...background, ...criteria(context?.criteria ?? [])],
+      title: single?.title ?? "Updates",
+      body:
+        single?.body ??
+        updates
+          .map(({ title, body }, i) => {
+            const item = batch[i];
+            if (typeof item === "string")
+              return title === "Next step" ? body : title + ": " + body;
+            return title + " (" + (item.outcome ?? item.status) + "): " + body;
+          })
+          .join("\n"),
+      details: [
+        ...updates.flatMap((u) => u.details),
+        ...background,
+        ...criteria(context?.criteria ?? []),
+      ],
     };
   }
   if (worker) {
@@ -180,7 +268,12 @@ export function readReply(
   // Match the first field in each output template without parsing partial JSON.
   if (phase === "streaming") {
     const field = original.match(/^\s*\{\s*"(\w+)"\s*:/)?.[1];
-    const key = field === "decision" || field === "jobs" ? "criteria" : field;
+    if (!field) return;
+    const key = ["decision", "jobs", "answers", "inspect"].includes(field)
+      ? "criteria"
+      : field === "outcome" || field === "question"
+        ? "summary"
+        : field;
     if (key !== "criteria" && key !== "summary" && key !== "verdict") return;
     return {
       ...streaming[key],
@@ -192,18 +285,48 @@ export function readReply(
   }
   if (!original.trimStart().startsWith("{")) return;
   const data = json(original);
+  // A malformed plan is never actionable. Keep it available via Show original.
+  if (
+    data === undefined &&
+    /^\s*\{\s*"(decision|criteria)"\s*:/.test(original) &&
+    /"jobs"\s*:\s*\[/.test(original)
+  )
+    return {
+      role: "coordinator",
+      original,
+      title: "Invalid coordinator plan",
+      body: "The coordinator returned invalid JSON. No jobs were scheduled from this reply.",
+      details: [],
+    };
   if (!data || typeof data !== "object") return;
   // The daemon accepts an empty plan. Require recognizable fields in chat.
-  if ("jobs" in data && "ready" in data && "evidence" in data) {
+  if (
+    ("jobs" in data && ("ready" in data || "decision" in data)) ||
+    "answers" in data ||
+    "inspect" in data
+  ) {
     const result = plan.safeParse(data).data;
     if (!result) return;
-    const { jobs, ready, decision, wake } = result;
+    const { jobs, ready, decision, wake, inspect, answers = [] } = result;
+    if (inspect)
+      return {
+        role: "coordinator",
+        original,
+        title: "Record lookup",
+        body: [inspect.tool, inspect.id].filter(Boolean).join(" "),
+        details: [],
+      };
     return {
       role: "coordinator",
       original,
       title: ready ? "Review requested" : "Coordinator plan",
-      body: decision ?? jobs.map((j) => j.task).join("\n"),
+      body:
+        decision ??
+        [...answers.map((a) => a.answer), ...jobs.map((j) => j.task)].join(
+          "\n",
+        ),
       details: [
+        ...answers.map((a) => ({ label: a.questionId, text: a.answer })),
         ...jobs.map((j) => ({ label: j.task, text: j.brief })),
         ...(wake
           ? [{ label: `Recheck in ${wake.seconds}s`, text: wake.reason }]
@@ -221,23 +344,22 @@ export function readReply(
         original,
         title: q.blocking ? "Waiting for coordinator" : "Worker question",
         body: q.question,
-        details: [
-          ...(q.context ? [{ label: "Context", text: q.context }] : []),
-          ...(q.recommendation
-            ? [{ label: "Recommendation", text: q.recommendation }]
-            : []),
-        ],
+        details: questionDetails(q),
       };
   }
   if ("summary" in data && "evidence" in data) {
     const result = report.safeParse(data).data;
     if (!result) return;
+    const outcome = reportOutcome(result);
     return {
       role: "worker",
       original,
-      title: result.outcome ? "Worker · " + result.outcome : "Worker report",
+      title: outcome ? "Worker · " + outcome : "Worker report",
       body: result.summary,
-      details: evidence(result.evidence),
+      details: [
+        ...reportDetails(result.checks, result.concerns),
+        ...evidence(result.evidence),
+      ],
     };
   }
   if (!("verdict" in data)) return;
@@ -259,10 +381,7 @@ export function readReply(
       ...(review.verdict === "NEEDS_USER"
         ? [{ label: review.dependency, text: review.why_blocked }]
         : []),
-      ...review.findings.map((f) => ({
-        label: f.criterion,
-        text: [f.evidence, f.gap, f.next_action].filter(Boolean).join("\n"),
-      })),
+      ...reviewDetails(review),
     ],
   };
 }

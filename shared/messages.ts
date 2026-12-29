@@ -83,6 +83,30 @@ export const report = z.object({
   concerns: z.array(text).optional(),
   evidence: z.array(evidence),
 });
+
+// A report can claim completion while still blocking dependent tasks.
+export function reportOutcome({
+  outcome,
+  checks,
+  concerns,
+}: z.infer<typeof report>) {
+  if (
+    (!outcome || outcome === "completed") &&
+    (checks?.failed || checks?.skipped || concerns?.length)
+  )
+    return "partial";
+  return outcome;
+}
+
+// These prefixes also identify structured updates in saved conversations.
+export const updatePrefix = {
+  question: "Worker question ",
+  dependencies: "Prerequisites failed. Replan these unscheduled tasks: ",
+  rework:
+    "Address these specific gaps, preserve valid work and rerun affected checks. ",
+  stalled: "Still missing evidence. ",
+};
+
 const updates = z.array(
   z.union([
     z.string(),

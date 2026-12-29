@@ -1,5 +1,5 @@
 import type { Goal } from "./model.ts";
-import type { Updates } from "../shared/messages.ts";
+import { updatePrefix, type Updates } from "../shared/messages.ts";
 
 // Keep mandatory updates verbatim. Summarize only explicit successes that
 // have a durable task record to inspect, never unclassified legacy reports.
@@ -56,12 +56,12 @@ export function wakeReason(g: Goal) {
       (item) => typeof item === "string" && item.startsWith(prefix),
     );
   if (has("User amend:") || has("User answer:")) return "user_update";
-  if (has("Worker question ")) return "worker_question";
+  if (has(updatePrefix.question)) return "worker_question";
   if (has("User resumed") || has("Permission request")) return "resume";
   if (has("Recheck ")) return "timed_check";
-  if (has("Address these specific gaps")) return "rework";
+  if (has(updatePrefix.rework)) return "rework";
   if (has("Plan rejected") || has("Correct the answer")) return "invalid_plan";
-  if (has("Prerequisites failed")) return "dependency_failure";
+  if (has(updatePrefix.dependencies)) return "dependency_failure";
   if (
     g.pending.some(
       (item) =>

@@ -1,4 +1,10 @@
-import { answer, ask, type Answer, type Ask } from "../shared/messages.ts";
+import {
+  answer,
+  ask,
+  updatePrefix,
+  type Answer,
+  type Ask,
+} from "../shared/messages.ts";
 import type { Goal, Question, Turn } from "./model.ts";
 
 export function openQuestions(g: Goal): Question[] {
@@ -9,7 +15,7 @@ export function openQuestions(g: Goal): Question[] {
 
 export function questionUpdate(q: Question) {
   return (
-    "Worker question " +
+    updatePrefix.question +
     JSON.stringify({
       questionId: q.id,
       taskId: q.taskId,
