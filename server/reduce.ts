@@ -2,6 +2,7 @@ import { ask, readUpdates } from "../shared/messages.ts";
 import { expandAssignments } from "./assignments.ts";
 import { selectWorker, answerWorker } from "./sessions.ts";
 import { scopedCorrection, reviewOwners } from "./review.ts";
+import { validateJobs, eligibleJobs, blockedJobs } from "./scheduler.ts";
 import { lookup } from "./lookup.ts";
 import {
   askQuestion,
@@ -282,9 +283,16 @@ function collect(g: Goal, t: Turn, view: Observation, now: number) {
   } else if (t.role === "coordinator") {
     if (t.revision && t.revision !== g.revision) return;
     const data = plan.safeParse(output).data;
-    if (!data) return; // A quiet or failed planning turn still gets an independent review.
+    if (!data) {
+      if (output && typeof output === "object" && "jobs" in output)
+        g.pending.push(
+          "Plan rejected. Check the job fields, T IDs, dependency references and batch size.",
+        );
+      return; // A quiet or failed planning turn still gets an independent review.
+    }
     if (data.inspect) {
       const mixed =
+        data.replacePending ||
         data.answers?.length ||
         data.jobs.length ||
         data.evidence.length ||
@@ -303,6 +311,23 @@ function collect(g: Goal, t: Turn, view: Observation, now: number) {
     const expanded = expandAssignments(g, data);
     if ("error" in expanded) {
       g.pending.push(expanded.error);
+      return;
+    }
+    const pending = data.replacePending ? [] : g.backlog;
+    if (
+      data.criteria &&
+      pending.some((job) =>
+        job.criteria?.some((c) => !data.criteria!.includes(c)),
+      )
+    ) {
+      g.pending.push(
+        "Pending jobs reference removed criteria. Replan with replacePending:true.",
+      );
+      return;
+    }
+    const batch = validateJobs({ ...g, backlog: pending }, expanded.jobs);
+    if ("error" in batch) {
+      g.pending.push("Plan rejected. " + batch.error);
       return;
     }
     try {
@@ -331,7 +356,7 @@ function collect(g: Goal, t: Turn, view: Observation, now: number) {
       g.allowScopedRework = data.allowScopedRework ?? false;
     }
     g.ready = data.ready;
-    for (const job of expanded.jobs) dispatchJob(g, job, view);
+    g.backlog = [...pending, ...batch.jobs];
   }
 }
 
@@ -352,7 +377,20 @@ function dispatchJob(g: Goal, job: Job, view: Observation) {
     return;
   }
   const session = selectWorker(g, taskId, job, view);
-  const next = queue(g, "worker", JSON.stringify({ ...job, taskId }), session);
+  const dependencies = job.dependsOn?.map((id) => {
+    const prior = g.attempts.findLast((a) => a.taskId === id)!;
+    return {
+      taskId: id,
+      summary: prior.result?.slice(0, 800),
+      evidence: prior.evidenceIds,
+    };
+  });
+  const next = queue(
+    g,
+    "worker",
+    JSON.stringify({ ...job, taskId, dependencies }),
+    session,
+  );
   next.attemptId = next.id;
   const attempt: Attempt = {
     ...job,
@@ -530,6 +568,23 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
   }
 
   deliverAnswers(g, view);
+  if (g.backlog.length) {
+    const failed = blockedJobs(g);
+    if (failed.length) {
+      g.backlog = g.backlog.filter((job) => !failed.includes(job));
+      g.pending.push(
+        "Prerequisites failed. Replan these unscheduled tasks: " +
+          JSON.stringify(
+            failed.map(({ taskId, dependsOn }) => ({ taskId, dependsOn })),
+          ),
+      );
+      g.reviewWhenComplete = false;
+    }
+    for (const job of eligibleJobs(g, view)) {
+      g.backlog = g.backlog.filter((item) => item.taskId !== job.taskId);
+      dispatchJob(g, job, view);
+    }
+  }
   const frozen = snapshot(g, view.tree);
   const current = g.reviews.find((r) => r.id === g.activeReview);
   if (current) {
@@ -595,6 +650,7 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
     g.reviewWhenComplete &&
     !busy &&
     !sent.length &&
+    !g.backlog.length &&
     !g.wake &&
     g.pending.length &&
     g.pending.every(
@@ -629,6 +685,7 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
   if (
     busy ||
     sent.length ||
+    g.backlog.length ||
     g.active.length ||
     g.wake ||
     g.questions.some((q) => !q.invalid && !q.deliveryTurnId)
@@ -737,6 +794,7 @@ export function reduce(
             t.phase = "void";
           }
         for (const a of g.attempts) if (!a.result) setStatus(g, a, "cancelled");
+        g.backlog = [];
         cancelQuestions(g, "Cancelled");
         invalidate(g, "Cancelled");
         g.status = "CANCELLED";
@@ -762,6 +820,7 @@ export function reduce(
       case "answer":
       case "amend":
         if (event.type === "answer" && g.status !== "BLOCKED") break;
+        g.backlog = [];
         cancelQuestions(g, "Goal revised");
         invalidate(g, "Goal revised");
         g.allowScopedRework = g.reviewWhenComplete = false;

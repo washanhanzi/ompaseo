@@ -1,3 +1,4 @@
+import { scopesOverlap } from "./scheduler.ts";
 import type { Goal, Job, Verdict } from "./model.ts";
 
 // Only automate a single literal project-relative file. Free-form scopes,
@@ -27,10 +28,7 @@ function routes(g: Goal) {
   );
   // Count even unfinished claimants when testing unique ownership.
   const claims = new Map<string, number>();
-  const files = new Map<string, number>();
   for (const a of current) {
-    const path = a.scope.toLowerCase();
-    files.set(path, (files.get(path) ?? 0) + 1);
     for (const text of new Set(a.criteria))
       claims.set(text, (claims.get(text) ?? 0) + 1);
   }
@@ -39,7 +37,9 @@ function routes(g: Goal) {
       a.status !== "reported" ||
       a.outcome !== "completed" ||
       !singleFile(a.scope) ||
-      files.get(a.scope.toLowerCase()) !== 1
+      current.some(
+        (other) => other !== a && scopesOverlap(a.scope, other.scope),
+      )
     )
       return [];
     const criteria = [...new Set(a.criteria)].flatMap((text) => {
@@ -85,6 +85,7 @@ export function scopedCorrection(
     criteria,
     checks,
     skills,
+    dependsOn: route.attempt.dependsOn,
     correction: result.findings,
   };
 }

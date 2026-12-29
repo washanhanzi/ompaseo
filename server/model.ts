@@ -34,6 +34,7 @@ export const settings = z.object({
   verifier: providerModel.default("codex/gpt-6.2-sol"),
   settleMs: z.number().int().nonnegative().default(5000),
   silentMs: z.number().int().positive().default(1800000),
+  maxWorkers: z.number().int().positive().max(64).default(8),
   maxStalls: z.number().int().positive().default(2),
 });
 export type Settings = z.infer<typeof settings>;
@@ -52,6 +53,7 @@ export type Target = {
   workspaceId?: string;
   workspaceName?: string;
 };
+export type PlannedJob = Job & { taskId: string };
 export type Attempt = Job & {
   id: string;
   taskId: string;
@@ -157,6 +159,7 @@ export type Goal = {
   skillInstructions: Record<string, string>;
   questions: Question[];
   coordinator?: string;
+  backlog: PlannedJob[];
   tasks: Task[];
   attempts: Attempt[];
   turns: Turn[];
@@ -229,6 +232,7 @@ export function registerAttempt(g: Goal, attempt: Attempt) {
 // Upgrade old snapshots in memory. The next durable write saves the indexes.
 export function normalizeGoal(g: Goal) {
   g.skillInstructions ??= {};
+  g.backlog ??= [];
   g.questions ??= [];
   if (g.tasks) return g;
   g.tasks = [];
@@ -288,6 +292,7 @@ export function newGoal(
     decisions: [],
     skillInstructions: {},
     questions: [],
+    backlog: [],
     tasks: [],
     attempts: [],
     turns: [],

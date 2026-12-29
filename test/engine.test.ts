@@ -97,7 +97,9 @@ test("workers receive only their assignment and the verifier gets current eviden
 test("parallel reports survive restart and wake the coordinator once without replaying old results", async (t) => {
   const { tick, fake, restart } = setup(t);
   await tick();
-  fake.finish({ jobs: [task, { ...task, task: "inspect" }] });
+  fake.finish({
+    jobs: [task, { ...task, task: "inspect", scope: "docs.txt" }],
+  });
   await tick();
   fake.finish({ summary: "first finished", evidence: [proof] }, fake.sent[1]);
   await tick();
@@ -123,7 +125,9 @@ test("parallel reports survive restart and wake the coordinator once without rep
 test("an amendment reaches the coordinator with buffered reports while another worker is busy", async (t) => {
   const { tick, fake } = setup(t);
   await tick();
-  fake.finish({ jobs: [task, { ...task, task: "inspect" }] });
+  fake.finish({
+    jobs: [task, { ...task, task: "inspect", scope: "docs.txt" }],
+  });
   await tick();
   fake.finish({ summary: "already done", evidence: [proof] }, fake.sent[1]);
   await tick();
@@ -387,6 +391,7 @@ test("a legacy goal can pass 40 turns across restarts and still reach review", a
       jobs: Array.from({ length: 8 }, (_, n) => ({
         ...task,
         task: `task-${i}-${n}`,
+        scope: `task-${i}-${n}.txt`,
       })),
     });
     await tick();

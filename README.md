@@ -51,6 +51,7 @@ The plugin creates `$PASEO_HOME/ompaseo/homes.json` on first load. The default d
     "verifier": "codex/gpt-6.2-sol",
     "settleMs": 5000,
     "silentMs": 1800000,
+    "maxWorkers": 8,
     "maxStalls": 2
   }
 ]
@@ -88,6 +89,8 @@ jq -s 'map({goalId, status, agents, scheduled,
 - Workers receive a self-contained assignment with a brief, scope, applicable criteria, checks and skill instructions. The coordinator must include relevant constraints and decisions in each job. The daemon omits the original goal, other assignments and project-wide criteria from worker prompts.
 - Each logical task keeps an ID across attempts. Reports distinguish completed work from partial, blocked, failed and decision-dependent outcomes. Non-success outcomes wake the coordinator even when other workers are busy. The daemon records evidence with its source and goal revision. After an amendment or user answer, revalidate the work and submit evidence for the new revision. The previous evidence remains in history.
 - A worker can use `ask_coordinator` or `report_blocker` during a turn. If tools are unavailable it can finish the turn with `{"question":"Which interface?","blocking":true}`. The coordinator uses `answer_question` or returns `{"answers":[{"questionId":"Q1","answer":"Use the existing interface."}]}`. Local plugin tools require a supported provider and host policy. The daemon records each question and answer before scheduling delivery. A worker may keep doing independent work in the meantime. Once its turn ends and all answers are available, the daemon resumes it for the complete report. A missing session gets a new copy of its assignment and answers. Unanswered questions prevent review. Amendments supersede outstanding questions.
+- A plan can include up to 64 jobs. Assign each a `taskId` such as `T1` and specify `dependsOn` with earlier or later IDs from the graph. A dependent worker gets summaries for its direct prerequisites and starts only after they explicitly complete. Unknown references and cycles reject the plan. Failed prerequisites return affected tasks to the coordinator for replanning. `replacePending: true` discards unstarted jobs. Amendments also clear unstarted jobs.
+- The daemon limits active workers per goal with `maxWorkers` (default 8). Use literal project-relative paths for disjoint scopes. Ambiguous and overlapping scopes run sequentially. This scheduling check does not enforce filesystem permissions.
 - A retry of the same task in the same scope and goal revision reuses its idle worker. Use `fresh: true` on a job to start independently. Missing, failed, repeatedly unsuccessful or context-heavy sessions get a fresh assignment. Worker questions can span several turns in one attempt. A retry creates a separate attempt even when it reuses the agent.
 - Routine reports wait until the last worker finishes. Amendments, failed turns and due checks can wake the coordinator earlier with any buffered reports.
 - The reducer checks live descendants, background work, queues and scheduled wakes before review. An idle tree with unfinished work or an empty plan qualifies after settling. Explicit readiness skips the delay. Active work still wins. After prolonged silence a second timeline probe checks for movement before pausing.

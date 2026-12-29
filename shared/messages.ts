@@ -10,6 +10,7 @@ const evidence = z.object({
 const taskId = z.string().regex(/^T[1-9]\d{0,8}$/);
 export const job = z.object({
   taskId: taskId.optional(),
+  dependsOn: z.array(taskId).max(64).optional(),
   fresh: z.boolean().optional(),
   task: text,
   brief: text,
@@ -51,7 +52,8 @@ export const plan = z.object({
   answers: z.array(answer).optional(),
   reviewWhenComplete: z.boolean().optional(),
   allowScopedRework: z.boolean().optional(),
-  jobs: z.array(job).max(8).default([]),
+  replacePending: z.boolean().optional(),
+  jobs: z.array(job).max(64).default([]),
   evidence: z.array(evidence).default([]),
   wake: z
     .object({ reason: text, seconds: z.number().int().positive().max(86400) })

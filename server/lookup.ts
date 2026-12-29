@@ -5,7 +5,17 @@ import type { Goal } from "./model.ts";
 // A continuation uses the same tool and ID with the returned UTF-16 offset.
 export function lookup(g: Goal, { tool, id, offset = 0 }: Inspect): string {
   if (tool === "list_tasks") {
-    const tasks = g.tasks.slice(offset, offset + 12).map((t) => ({
+    const queued = new Set(g.backlog.map((j) => j.taskId));
+    const visible = [
+      ...g.tasks.filter((t) => !queued.has(t.id)),
+      ...g.backlog.map((job) => ({
+        id: job.taskId,
+        task: job.task,
+        status: "pending",
+        revision: g.revision,
+      })),
+    ];
+    const tasks = visible.slice(offset, offset + 12).map((t) => ({
       id: t.id,
       task: t.task.slice(0, 120),
       status: t.status,
@@ -14,13 +24,15 @@ export function lookup(g: Goal, { tool, id, offset = 0 }: Inspect): string {
     const next = offset + tasks.length;
     return JSON.stringify({
       tasks,
-      nextOffset: next < g.tasks.length ? next : undefined,
+      nextOffset: next < visible.length ? next : undefined,
     });
   }
   if (!id) return "An ID is required.";
   let result: unknown;
   switch (tool) {
     case "get_task": {
+      result = g.backlog.find((j) => j.taskId === id);
+      if (result) break;
       const task = g.tasks.find((t) => t.id === id);
       if (task)
         result = {
