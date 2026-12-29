@@ -47,6 +47,7 @@ export type Answer = z.infer<typeof answer>;
 export const plan = z.object({
   criteria: z.array(text).min(1).optional(),
   decision: text.optional(),
+  pinDecision: z.boolean().optional(),
   skillInstructions: z.record(text, text).optional(),
   inspect: inspect.optional(),
   answers: z.array(answer).optional(),

@@ -1,6 +1,7 @@
 import { ask, readUpdates } from "../shared/messages.ts";
 import { expandAssignments } from "./assignments.ts";
-import { selectWorker, answerWorker } from "./sessions.ts";
+import { coordinatorInstruction } from "./updates.ts";
+import { selectWorker, answerWorker, contextFull } from "./sessions.ts";
 import { scopedCorrection, reviewOwners } from "./review.ts";
 import { validateJobs, eligibleJobs, blockedJobs } from "./scheduler.ts";
 import { lookup } from "./lookup.ts";
@@ -113,12 +114,18 @@ function queue(
     /(.{8})(.{4}).(.{3}).(.{3})(.{12})/,
     "$1-$2-4$3-8$4-$5",
   );
-  const session = role === "coordinator" ? g.coordinator : worker;
+  // Only rotate where the scheduler has already established an idle turn
+  // boundary. A retry of a queued message keeps its original session.
+  const rotate =
+    role === "coordinator" && g.coordinator && contextFull(g, g.coordinator);
+  const session =
+    role === "coordinator" ? (rotate ? undefined : g.coordinator) : worker;
   const turn: Turn = {
     id,
     role,
     agent: session ?? id,
     first: !session,
+    rotated: rotate || undefined,
     phase: "queued",
     host: agentTarget(g, role).host,
     instruction,
@@ -342,7 +349,11 @@ function collect(g: Goal, t: Turn, view: Observation, now: number) {
       indexCriteria(g);
       g.criteriaRevision++;
     }
-    if (data.decision) g.decisions.push(data.decision);
+    if (data.decision) {
+      g.decisions.push(data.decision);
+      if (data.pinDecision)
+        (g.pinnedDecisions ??= []).push("D" + g.decisions.length);
+    }
     index(g, data.evidence, t);
     if (data.wake)
       g.wake = { reason: data.wake.reason, at: now + data.wake.seconds * 1000 };
@@ -670,11 +681,7 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
   if (!busy && g.pending.length && !batching) {
     g.status = "RUNNING";
     g.reason = "Resuming coordinator";
-    const pending = g.pending.splice(0);
-    const instruction =
-      pending.length === 1 && typeof pending[0] === "string"
-        ? pending[0]
-        : JSON.stringify(pending);
+    const instruction = coordinatorInstruction(g.pending.splice(0), g.revision);
     return [
       {
         type: "send",

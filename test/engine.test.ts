@@ -252,7 +252,8 @@ test("a lost coordinator is reconstructed with live worker references", async (t
   assert.notEqual(goal().coordinator, fake.sent[0].agent);
   const recovered = fake.sent.at(-1)!.message!;
   assert.match(recovered, /reuse existing file/);
-  assert.match(recovered, /cat hello.txt/);
+  assert.doesNotMatch(recovered, /cat hello.txt/);
+  assert.match(recovered, /E1/);
   assert.ok(recovered.includes(fake.sent[1].agent));
   assert.equal(goal().attempts[0].agent, fake.sent[1].agent);
   assert.equal(fake.sent.at(-1)!.role, "coordinator");

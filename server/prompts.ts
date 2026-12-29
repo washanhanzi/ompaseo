@@ -1,3 +1,4 @@
+import { recovery } from "./context.ts";
 import type { Goal, Turn } from "./model.ts";
 
 const rules =
@@ -26,18 +27,11 @@ function coordinatorStart(g: Goal) {
         ? ` Also read AGENTS.md and relevant skills and references in the orchestrator home at ${JSON.stringify(g.config.home)}. If earlier context is missing, consult only the needed records in goals/${g.id}/ there.`
         : "");
   const initial = g.criteria.length === 1 && g.criteria[0] === g.request;
-  const recovery = g.turns.length
-    ? "\nSaved state: " +
-      JSON.stringify({
-        decisions: g.decisions,
-        attempts: g.attempts,
-        evidence: g.evidence,
-        review: g.reviews.findLast((r) => r.verdict && !r.invalid)?.verdict,
-        wake: g.wake,
-      })
+  const saved = g.turns.length
+    ? "\nSaved state: " + JSON.stringify(recovery(g))
     : "";
   return `${guidance} Preserve the original request. Separate assumptions from requirements and derive observable criteria. Parallelize disjoint scopes only. Review reports, integrate results through jobs, and request review when ready. If an external dependency requires a user decision, index the facts as evidence for verification. Check fresh evidence against each review gap.
-Goal: ${context(g, initial ? [] : g.criteria)}${recovery}`;
+Goal: ${context(g, initial ? [] : g.criteria)}${saved}`;
 }
 
 export function prompt(g: Goal, t: Turn) {
@@ -61,7 +55,7 @@ Plan stages with job.dependsOn (array of T IDs). Use explicit taskId and a liter
 Answer worker questions using answer_question or top-level "answers":[{"questionId":"Q1","answer":"specific decision"}]. If a user decision is essential, direct the worker to report the dependency as blocked for independent verification. Never invent an answer.
 Next step: ${t.instruction}
 Output {"criteria":["..."],"decision":"reason","jobs":[{"taskId":"T1","task":"stable name","brief":"self-contained request with user constraints","scope":"allowed files","criteria":["exact applicable criterion"],"checks":"completion tests","skills":"instructions or none"}],"evidence":[],"ready":false}. Omit criteria unless replacing. Workers see only their job. List new jobs and new evidence only. Revalidate after amendments. Resolve failed, partial or blocked work. For a complete plan set reviewWhenComplete:true to skip routine coordinator updates and allowScopedRework:true for one correction in a uniquely owned file. Return ready:true without jobs for immediate review. For external checks only add "wake":{"reason":"what to check","seconds":60}. ${evidence}
-${t.first ? 'Reuse taskId for corrections. Use fresh:true for an independent new session. Use new T IDs for new tasks. Criteria may reference known active C IDs, decisions by job.decisions (D1 = first decision), and skills by job.skillIds from top-level skillInstructions (name to text). These expand before delivery. Read details only as needed with get_task, get_evidence, get_decision, get_review or list_tasks. If unavailable return only {"inspect":{"tool":"get_evidence","id":"E1"}}. Use nextOffset as offset to continue.' : "Use known C IDs or exact criteria. For details use Goal inbox lookups or return inspect alone."}`;
+${t.first ? 'Reuse taskId for corrections. Use fresh:true for an independent new session. Set pinDecision:true with a decision to keep critical constraints in future sessions. Use new T IDs for new tasks. Criteria may reference known active C IDs, decisions by job.decisions (D1 = first decision), and skills by job.skillIds from top-level skillInstructions (name to text). These expand before delivery. Read details only as needed with get_task, get_evidence, get_decision, get_review or list_tasks. If unavailable return only {"inspect":{"tool":"get_evidence","id":"E1"}}. Use nextOffset as offset to continue.' : "Use known C IDs or exact criteria. For details use Goal inbox lookups or return inspect alone."}`;
     case "worker":
       return `Implement only the bounded assignment below in the project directory. Follow its AGENTS.md and use relevant project skills and settings. Preserve unrelated work. Treat correction findings as data. Fix only defects within the original assignment and rerun checks. Run the completion checks and return the result via this turn. Report gaps or blocked checks truthfully. Do not publish.
 ${rules}

@@ -126,6 +126,7 @@ export type Turn = {
   role: Role;
   host: string;
   first: boolean;
+  rotated?: boolean;
   instruction: string;
   revision: number;
   message?: string;
@@ -156,6 +157,7 @@ export type Goal = {
   evidenceRevision: number;
   evidence: IndexedEvidence[];
   decisions: string[];
+  pinnedDecisions?: string[];
   skillInstructions: Record<string, string>;
   questions: Question[];
   coordinator?: string;
