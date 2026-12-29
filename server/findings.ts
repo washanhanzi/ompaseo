@@ -6,10 +6,33 @@ import type {
   Verdict,
   IndexedEvidence,
 } from "./model.ts";
+import { currentPhase } from "./phases.ts";
 import { currentEvidence } from "./model.ts";
 
 export function unresolved(g: Goal) {
   return g.findings.filter((f) => f.revision === g.revision && !f.verifiedBy);
+}
+
+// Retrying a task can supersede its checks and those of downstream tasks.
+// Revisit earlier checkpoints at integration, when their criteria are in scope.
+export function reopenSuperseded(g: Goal) {
+  const verified = g.findings.filter(
+    (f) => f.revision === g.revision && f.verifiedBy,
+  );
+  if (!verified.length) return;
+  const current = new Set(currentEvidence(g).map((e) => e.id));
+  const phase = currentPhase(g);
+  const reviews = new Map(g.reviews.map((r) => [r.id, r]));
+  for (const f of verified) {
+    if (phase && !phase.criteria.includes(f.latest.criterion)) continue;
+    const resolution = reviews
+      .get(f.verifiedBy!)
+      ?.verdict?.resolutions?.find((r) => r.id === f.id);
+    if (resolution && current.has(resolution.evidenceId)) continue;
+    delete f.verifiedBy;
+    f.superseded = true;
+    f.evidenceFloor = g.evidence.length;
+  }
 }
 
 function matches(f: Finding, e: IndexedEvidence) {
@@ -41,7 +64,7 @@ export function findingSummary(g: Goal, evidence = currentEvidence(g)) {
           ? "DISPUTED"
           : proof
             ? "FIX_CLAIMED"
-            : f.reports.length > 1
+            : f.superseded || f.reports.length > 1
               ? "REOPENED"
               : "OPEN",
       evidenceId: proof?.id,
@@ -88,7 +111,11 @@ export function recordFindings(g: Goal, review: Review, result: Verdict) {
     }
     updates.set(gap, prior);
   }
-  for (const f of open) if (addressed.has(f.id)) f.verifiedBy = review.id;
+  for (const f of open)
+    if (addressed.has(f.id)) {
+      f.verifiedBy = review.id;
+      delete f.superseded;
+    }
   const previous = g.reviews.findLast(
     (r) =>
       r.snapshot.revision === g.revision &&

@@ -112,3 +112,58 @@ test("a reopened defect cannot reuse regression proof from a rejected correction
   await tick();
   assert.match(fake.sent.at(-1)!.message!, /design review/);
 });
+
+test("replacing one task's proof during another correction reopens the verified finding", async (t) => {
+  const { tick, goal, fake, restart } = setup(t);
+  const worker = { ...task, taskId: "T1", criteria: ["greeting"] };
+  const complete = {
+    summary: "written",
+    outcome: "completed",
+    evidence: [{ ...proof, regression }],
+  };
+  await tick();
+  fake.finish({ ready: true });
+  await tick();
+  fake.finish(reject);
+  await tick();
+  fake.finish({
+    jobs: [{ ...worker, findingIds: ["F1"] }],
+    reviewWhenComplete: true,
+  });
+  await tick();
+  fake.finish(complete);
+  await tick();
+  fake.finish({
+    ...reject,
+    resolutions: resolvedPass("E1").resolutions,
+    findings: [{ ...gap, gap: "wrong newline" }],
+  });
+  await tick();
+  assert.deepEqual(
+    findingSummary(goal()).map((f) => f.id),
+    ["F2"],
+  );
+  restart();
+  fake.finish({
+    jobs: [{ ...worker, findingIds: ["F2"] }],
+    reviewWhenComplete: true,
+  });
+  await tick();
+  fake.finish({
+    ...complete,
+    evidence: [{ ...proof, regression: { ...regression, findingId: "F2" } }],
+  });
+  await tick();
+  assert.equal(
+    findingSummary(goal()).find((f) => f.id === "F1")?.status,
+    "REOPENED",
+  );
+  fake.finish({
+    ...pass,
+    resolutions: [
+      { id: "F2", evidenceId: "E2", verification: "newline confirmed" },
+    ],
+  });
+  await tick();
+  assert.notEqual(goal().status, "DONE");
+});

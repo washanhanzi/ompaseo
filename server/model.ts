@@ -120,6 +120,7 @@ export type Finding = {
   attempts: string[];
   evidenceFloor: number;
   verifiedBy?: string;
+  superseded?: boolean;
 };
 export type Review = {
   design?: boolean;

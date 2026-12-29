@@ -5,7 +5,12 @@ import {
   reportOutcome,
   updatePrefix,
 } from "../shared/messages.ts";
-import { findingSummary, recordFindings, unresolved } from "./findings.ts";
+import {
+  findingSummary,
+  recordFindings,
+  reopenSuperseded,
+  unresolved,
+} from "./findings.ts";
 import { currentPhase, validatePhases } from "./phases.ts";
 import { expandAssignments } from "./assignments.ts";
 import { coordinatorInstruction, wakeReason } from "./updates.ts";
@@ -243,6 +248,7 @@ function finishReview(
     case "PASS":
       if (review.snapshot.phase) {
         g.phaseIndex = (g.phaseIndex ?? 0) + 1;
+        reopenSuperseded(g);
         g.allowScopedRework = g.reviewWhenComplete = false;
         g.status = "RUNNING";
         g.stalls = 0;
@@ -387,14 +393,15 @@ function collect(g: Goal, t: Turn, view: Observation, now: number) {
     const open = unresolved(g);
     if (
       data.criteria &&
-      open.some(
+      g.findings.some(
         (f) =>
+          f.revision === g.revision &&
           g.criteria.includes(f.latest.criterion) &&
           !data.criteria!.includes(f.latest.criterion),
       )
     ) {
       g.pending.push(
-        "Plan rejected. Preserve criteria with open findings. Submit regression evidence to dispute a finding.",
+        "Plan rejected. Preserve criteria with review findings. Submit regression evidence to dispute a finding.",
       );
       return;
     }
@@ -528,6 +535,7 @@ function dispatchJob(g: Goal, job: Job, view: Observation) {
     if (job.findingIds?.includes(f.id)) f.attempts.push(attempt.id);
   g.attempts.push(attempt);
   registerAttempt(g, attempt);
+  reopenSuperseded(g);
   return attempt;
 }
 
