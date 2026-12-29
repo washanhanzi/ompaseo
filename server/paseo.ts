@@ -15,6 +15,7 @@ import {
 import { roleLabels } from "../shared/roles.ts";
 import { agentProviders, teamSettings } from "../shared/agents.ts";
 import { launchConfig } from "./agents.ts";
+import { directory } from "./directory.ts";
 import type { Adapter } from "./engine.ts";
 import {
   agentTarget,
@@ -93,20 +94,6 @@ export async function receipt(
       limit: 200,
     });
   }
-}
-
-async function directory(api: PaseoApi) {
-  const agents: PaseoAgent[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await api.agents.list({
-      includeBackground: true,
-      page: { limit: 200, cursor },
-    });
-    agents.push(...page.entries.map((e) => e.agent));
-    cursor = page.pageInfo.nextCursor ?? undefined;
-  } while (cursor);
-  return agents;
 }
 
 function running(a: PaseoAgent) {
@@ -296,6 +283,7 @@ export class Paseo implements Adapter {
         if (info?.status !== "online")
           throw Error("Connected host " + (info?.status ?? "unavailable"));
       }
+      if (!g.turns.length) return view;
       for (const host of new Set([
         g.target.host,
         ...g.turns.map((t) => t.host),
@@ -406,7 +394,7 @@ export class Paseo implements Adapter {
       )
         view.tree =
           g.target.host === "local"
-            ? await treeDigest(g.target.cwd)
+            ? () => treeDigest(g.target.cwd)
             : "remote:" + g.target.host;
       return view;
     } catch (error) {

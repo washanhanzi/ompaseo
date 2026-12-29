@@ -152,7 +152,7 @@ export class Engine {
     let goal: Goal = current;
     const apply = (event: Event) => {
       const { state, effects } = reduce(goal, event);
-      if (JSON.stringify(goal) !== JSON.stringify(state)) {
+      if (state !== goal && JSON.stringify(goal) !== JSON.stringify(state)) {
         recordUsage(
           goal,
           state,
@@ -188,12 +188,27 @@ export class Engine {
         : await this.adapter.observe(goal);
     // A stop or amendment that arrived during I/O wins over the old observation.
     if (this.controls.has(id)) return;
-    const effects = apply({ type: "observe", view, now: this.clock() });
+    const now = this.clock();
+    let effects = apply({ type: "observe", view, now });
+    const request = effects[0];
+    if (request?.type === "readTree") {
+      let result: Observation;
+      try {
+        result = { ...view, tree: await request.read() };
+      } catch (error) {
+        result = {
+          ...view,
+          unknown: "Unable to fingerprint checkout: " + String(error),
+        };
+      }
+      if (this.controls.has(id)) return;
+      effects = apply({ type: "observe", view: result, now });
+    }
     for (const effect of effects) {
       if (effect.type === "stop") {
         await this.adapter.stop(effect.host, effect.agent);
         apply({ type: "stop", agent: effect.agent });
-      } else {
+      } else if (effect.type === "send") {
         if (this.controls.has(id)) return;
         const workspaceId = await this.adapter.send(goal, effect.turn);
         apply({ type: "ack", id: effect.turn.id, workspaceId });

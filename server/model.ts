@@ -324,7 +324,7 @@ export function newGoal(
 // An omitted agent means confirmed absent. A failed host read must return unknown instead.
 export type Observation = {
   unknown?: string;
-  tree: string;
+  tree: string | (() => Promise<string>);
   agents: Record<
     string,
     {
@@ -353,4 +353,6 @@ export type Event =
   | { type: "workspace"; id: string; cwd: string }
   | { type: "ack"; id: string; workspaceId?: string };
 export type Effect =
-  { type: "send"; turn: Turn } | { type: "stop"; host: string; agent: string };
+  | { type: "readTree"; read: () => Promise<string> }
+  | { type: "send"; turn: Turn }
+  | { type: "stop"; host: string; agent: string };

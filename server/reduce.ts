@@ -615,9 +615,11 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
       dispatchJob(g, job, view);
     }
   }
-  const frozen = snapshot(g, view.tree);
   const current = g.reviews.find((r) => r.id === g.activeReview);
   if (current) {
+    if (typeof view.tree === "function")
+      return [{ type: "readTree", read: view.tree }];
+    const frozen = snapshot(g, view.tree);
     const turn = g.turns.find((t) => t.id === current.id)!;
     if (
       current.snapshot.key !== frozen.key ||
@@ -728,6 +730,9 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
   g.status = "WAITING";
   g.reason = "Settling";
   if (!g.ready && now - g.quietSince < g.config.settleMs) return [];
+  if (typeof view.tree === "function")
+    return [{ type: "readTree", read: view.tree }];
+  const frozen = snapshot(g, view.tree);
   if (g.correction) {
     const last = g.correction;
     g.correction = undefined;
@@ -860,5 +865,8 @@ export function reduce(
         g.wake = undefined;
         if (g.status !== "PAUSED") g.status = "RUNNING";
     }
+  // A digest request is provisional. Replay the observation against the
+  // original state once the adapter has supplied the checkout fingerprint.
+  if (effects[0]?.type === "readTree") return { state, effects };
   return { state: g, effects };
 }

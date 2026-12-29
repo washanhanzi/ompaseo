@@ -25,7 +25,12 @@ export default function contribute(server: PluginServerContext) {
   server.registerSettings(goalDrafts);
   const configs = homes();
   const listeners = new Set<(data: Board) => Promise<void>>();
-  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const timers = new Map<
+    string,
+    { timer: ReturnType<typeof setTimeout>; due: number }
+  >();
+  const polling = new Set<string>();
+  const dirty = new Set<string>();
   const errors = new Map<string, string>();
   let closed = false;
   let hosts: Board["hosts"] = [{ host: "local", label: "This daemon" }];
@@ -67,17 +72,35 @@ export default function contribute(server: PluginServerContext) {
 
   function schedule(id: string, delay = 250) {
     if (closed) return;
-    if (timers.has(id)) {
-      if (delay > 250) return;
-      clearTimeout(timers.get(id));
-    }
-    timers.set(
-      id,
-      setTimeout(() => {
-        timers.delete(id);
-        void run(id);
-      }, delay),
-    );
+    const g = engine.goals.get(id);
+    if (
+      !g ||
+      g.status === "DONE" ||
+      g.status === "PAUSED" ||
+      (g.status === "CANCELLED" && !g.stops.length) ||
+      (g.status === "BLOCKED" && !g.permission)
+    )
+      return;
+    // Keep the earliest deadline even when a host streams continuous changes.
+    const due = Date.now() + delay;
+    const pending = timers.get(id);
+    if (pending && pending.due <= due) return;
+    clearTimeout(pending?.timer);
+    const timer = setTimeout(async () => {
+      timers.delete(id);
+      if (polling.has(id)) {
+        dirty.add(id);
+        return;
+      }
+      polling.add(id);
+      try {
+        await run(id);
+      } finally {
+        polling.delete(id);
+        if (dirty.delete(id)) schedule(id, 0);
+      }
+    }, delay);
+    timers.set(id, { timer, due });
   }
 
   async function run(id: string, action?: Parameters<Engine["run"]>[1]) {
@@ -174,7 +197,7 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(control, async ({ id, action }) => {
     if (!engine.goals.has(id)) throw Error("Unknown goal");
-    clearTimeout(timers.get(id));
+    clearTimeout(timers.get(id)?.timer);
     timers.delete(id);
     await run(id, action);
     return true;
@@ -207,7 +230,7 @@ export default function contribute(server: PluginServerContext) {
   return async () => {
     closed = true;
     clearInterval(timer);
-    for (const timer of timers.values()) clearTimeout(timer);
+    for (const { timer } of timers.values()) clearTimeout(timer);
     await adapter.close().catch(console.error);
   };
 }

@@ -1,10 +1,12 @@
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
   statSync,
 } from "node:fs";
+import { createHash } from "node:crypto";
 import { join, isAbsolute, posix, sep, win32 } from "node:path";
 import { homedir } from "node:os";
 import { z } from "zod";
@@ -89,9 +91,38 @@ export function directoryRestriction(cwd: string, configs: Settings[]) {
   return null;
 }
 
+// Only trust files this process has written. A restart or an evicted entry
+// rebuilds from authoritative state, without ever reading a mirror as input.
+const mirrors = new Map<string, { hash: string; stamp: string }>();
+
+function stamp(file: string) {
+  const s = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (s?.isFile() && s.nlink === 1n && (s.mode & 0o777n) === 0o600n)
+    return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join("/");
+}
+
+function mirror(file: string, data: unknown) {
+  const json = JSON.stringify(data, null, 2);
+  const hash = createHash("sha256").update(json).digest("hex");
+  const previous = mirrors.get(file);
+  if (previous?.hash === hash && previous.stamp === stamp(file)) return;
+
+  atomic(file, json);
+  const written = stamp(file);
+  mirrors.delete(file);
+  if (!written) return;
+  if (mirrors.size >= 256) mirrors.delete(mirrors.keys().next().value!);
+  mirrors.set(file, { hash, stamp: written });
+}
+
 export function project(g: Goal) {
-  const dir = join(g.config.home, "goals", g.id);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const goals = join(g.config.home, "goals");
+  const dir = join(goals, g.id);
+  for (const folder of [goals, dir]) {
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    if (!lstatSync(folder).isDirectory())
+      throw Error("Expected a private goal directory.");
+  }
   for (const [name, data] of Object.entries({
     usage: usageReport(g),
     brief: {
@@ -111,5 +142,5 @@ export function project(g: Goal) {
       reviews: g.reviews,
     },
   }))
-    atomic(join(dir, name + ".json"), JSON.stringify(data, null, 2));
+    mirror(join(dir, name + ".json"), data);
 }
