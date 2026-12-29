@@ -96,6 +96,7 @@ export function setup(
   };
   return {
     fake,
+    engine: () => engine,
     tick,
     settle,
     advance: (ms: number) => {

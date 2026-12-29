@@ -1,0 +1,57 @@
+import type { Inspect } from "../shared/messages.ts";
+import type { Goal } from "./model.ts";
+
+// Page the serialized value, including unusually long individual commands.
+// A continuation uses the same tool and ID with the returned UTF-16 offset.
+export function lookup(g: Goal, { tool, id, offset = 0 }: Inspect): string {
+  if (tool === "list_tasks") {
+    const tasks = g.tasks.slice(offset, offset + 12).map((t) => ({
+      id: t.id,
+      task: t.task.slice(0, 120),
+      status: t.status,
+      revision: t.revision,
+    }));
+    const next = offset + tasks.length;
+    return JSON.stringify({
+      tasks,
+      nextOffset: next < g.tasks.length ? next : undefined,
+    });
+  }
+  if (!id) return "An ID is required.";
+  let result: unknown;
+  switch (tool) {
+    case "get_task": {
+      const task = g.tasks.find((t) => t.id === id);
+      if (task)
+        result = {
+          ...task,
+          latest: g.attempts.find((a) => a.id === task.attempts.at(-1)),
+        };
+      break;
+    }
+    case "get_evidence":
+      result = g.evidence.find((e) => e.id === id);
+      break;
+    case "get_decision":
+      if (/^D[1-9]\d*$/.test(id)) result = g.decisions[Number(id.slice(1)) - 1];
+      break;
+    case "get_review": {
+      const review = g.reviews.find((r) => r.id === id);
+      if (review)
+        result = {
+          revision: review.snapshot.revision,
+          invalid: review.invalid,
+          verdict: review.verdict,
+        };
+    }
+  }
+  if (result === undefined) return "Unknown record in this goal.";
+  const value = JSON.stringify(result);
+  const end = offset + 4000;
+  if (!offset && value.length <= end) return value;
+  return JSON.stringify({
+    id,
+    fragment: value.slice(offset, end),
+    nextOffset: end < value.length ? end : undefined,
+  });
+}

@@ -14,12 +14,27 @@ export const job = z.object({
   brief: text,
   scope: text,
   criteria: z.array(text).optional(),
+  decisions: z.array(text).optional(),
   checks: text,
-  skills: text,
+  skills: text.default("none"),
+  skillIds: z.array(text).optional(),
+});
+export const inspect = z.object({
+  tool: z.enum([
+    "get_task",
+    "get_evidence",
+    "get_decision",
+    "get_review",
+    "list_tasks",
+  ]),
+  id: text.optional(),
+  offset: z.number().int().nonnegative().optional(),
 });
 export const plan = z.object({
   criteria: z.array(text).min(1).optional(),
   decision: text.optional(),
+  skillInstructions: z.record(text, text).optional(),
+  inspect: inspect.optional(),
   jobs: z.array(job).max(8).default([]),
   evidence: z.array(evidence).default([]),
   wake: z
@@ -35,16 +50,28 @@ const outcome = z.enum([
   "failed",
 ]);
 export type WorkerOutcome = z.infer<typeof outcome>;
+const checkResults = z.object({
+  passed: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+  skipped: z.number().int().nonnegative(),
+});
+export type CheckResults = z.infer<typeof checkResults>;
 export const report = z.object({
   // Old sessions did not distinguish a valid response from success.
   outcome: outcome.optional(),
   summary: text,
+  checks: checkResults.optional(),
+  concerns: z.array(text).optional(),
   evidence: z.array(evidence),
 });
 const updates = z.array(
   z.union([
     z.string(),
     report.extend({
+      // Full evidence only occurs on updates queued by earlier versions.
+      evidence: z.array(evidence).optional(),
+      evidenceIds: z.array(text).optional(),
+      criterionIds: z.array(text).optional(),
       task: text,
       status: z.enum(["reported", "failed"]),
       taskId: taskId.optional(),
@@ -106,4 +133,6 @@ export const verdict = z.discriminatedUnion("verdict", [
 ]);
 export type Verdict = z.infer<typeof verdict>;
 export type Job = z.infer<typeof job>;
+export type Plan = z.infer<typeof plan>;
+export type Inspect = z.infer<typeof inspect>;
 export type Evidence = z.infer<typeof evidence>;

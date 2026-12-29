@@ -1,4 +1,6 @@
 import { readUpdates } from "../shared/messages.ts";
+import { expandAssignments } from "./assignments.ts";
+import { lookup } from "./lookup.ts";
 import { prompt } from "./prompts.ts";
 import { createHash } from "node:crypto";
 import {
@@ -206,12 +208,23 @@ function collect(
   const output = agent?.failed ? undefined : agent?.output;
   if (attempt) {
     const data = report.safeParse(output).data;
+    attempt.checkResults = data?.checks;
+    attempt.concerns = data?.concerns;
     attempt.outcome = data ? data.outcome : "failed";
+    if (
+      (attempt.outcome === "completed" || !attempt.outcome) &&
+      (data?.checks?.failed || data?.checks?.skipped || data?.concerns?.length)
+    )
+      attempt.outcome = "partial";
     const status = data ? "reported" : "failed";
     setStatus(g, attempt, status);
     attempt.result = data?.summary ?? "Worker stopped without a valid report";
-    const before = g.evidence.length;
     index(g, data?.evidence ?? [], t, attempt);
+    const claimed = new Set(data?.evidence.map((e) => e.criterion));
+    const compact =
+      attempt.outcome === "completed" &&
+      attempt.revision === g.revision &&
+      attempt.result.length > 800;
     g.pending.push({
       task: attempt.task,
       status,
@@ -219,13 +232,42 @@ function collect(
       attemptId: attempt.id,
       outcome: attempt.outcome,
       goalRevision: attempt.revision,
-      summary: attempt.result,
-      evidence: g.evidence.slice(before),
+      summary: compact
+        ? attempt.result.slice(0, 799).replace(/[\uD800-\uDBFF]$/, "") + "…"
+        : attempt.result,
+      evidenceIds: [...attempt.evidenceIds],
+      criterionIds: g.criterionIndex
+        .filter((c) => claimed.has(c.text))
+        .map((c) => c.id),
+      checks: attempt.checkResults,
+      concerns: attempt.concerns,
     });
   } else if (t.role === "coordinator") {
     if (t.revision && t.revision !== g.revision) return;
     const data = plan.safeParse(output).data;
     if (!data) return; // A quiet or failed planning turn still gets an independent review.
+    if (data.inspect) {
+      const mixed =
+        data.jobs.length ||
+        data.evidence.length ||
+        data.ready ||
+        data.wake ||
+        data.criteria ||
+        data.decision ||
+        data.skillInstructions;
+      g.pending.push(
+        mixed
+          ? "Plan rejected. Send inspect alone, then submit a plan after receiving the result."
+          : lookup(g, data.inspect),
+      );
+      return;
+    }
+    const expanded = expandAssignments(g, data);
+    if ("error" in expanded) {
+      g.pending.push(expanded.error);
+      return;
+    }
+    g.skillInstructions = expanded.skills;
     if (data.criteria && digest(data.criteria) !== digest(g.criteria)) {
       g.criteria = [...new Set(data.criteria)];
       indexCriteria(g);
@@ -236,7 +278,7 @@ function collect(
     if (data.wake)
       g.wake = { reason: data.wake.reason, at: now + data.wake.seconds * 1000 };
     g.ready = data.ready;
-    for (const job of data.jobs) {
+    for (const job of expanded.jobs) {
       const task = g.tasks.find((t) =>
         job.taskId ? t.id === job.taskId : t.task === job.task,
       );

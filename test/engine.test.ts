@@ -79,7 +79,10 @@ test("workers receive only their assignment and the verifier gets current eviden
     /Build both|Sign the release|signed release|planning note|obsolete check|add greeting/,
   );
   assert.equal(readPrompt(update)?.body, "worker summary");
-  assert.match(update, /cat hello.txt/);
+  assert.doesNotMatch(update, /cat hello.txt/);
+  assert.deepEqual(JSON.parse(fake.sent[2].instruction)[0].evidenceIds, [
+    goal().evidence[1].id,
+  ]);
   fake.finish({ ready: true });
   await tick();
   const review = fake.sent[3].message!;
@@ -106,7 +109,8 @@ test("parallel reports survive restart and wake the coordinator once without rep
   const batch = readPrompt(fake.sent[3].message!)!;
   assert.match(batch.body, /first finished/);
   assert.match(batch.body, /second finished/);
-  assert.ok(batch.details.some((d) => d.text.includes(proof.check)));
+  assert.ok(batch.details.some((d) => d.text.includes("E1")));
+  assert.doesNotMatch(batch.original, /cat hello.txt/);
   fake.finish({ jobs: [task] });
   await tick();
   fake.finish({ summary: "next round", evidence: [] });
@@ -341,7 +345,8 @@ test("an amendment preserves a saved but unsent worker update across restart", a
   const update = readPrompt(fake.sent.at(-1)!.message!)!;
   assert.match(update.body, /built once/);
   assert.match(update.body, /verify the newline/);
-  assert.ok(update.details.some((d) => d.text.includes(proof.check)));
+  assert.ok(update.details.some((d) => d.text.includes("E1")));
+  assert.doesNotMatch(update.original, /cat hello.txt/);
 });
 
 test("an amendment supersedes an in-flight plan before it can launch obsolete jobs", async (t) => {

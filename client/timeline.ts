@@ -107,7 +107,18 @@ export function readPrompt(original: string): Message | undefined {
           })
           .join("\n"),
         details: batch.flatMap((item) =>
-          typeof item === "string" ? [] : evidence(item.evidence),
+          typeof item === "string"
+            ? []
+            : [
+                ...evidence(item.evidence ?? []),
+                ...(item.evidenceIds?.length
+                  ? [{ label: "Evidence", text: item.evidenceIds.join(", ") }]
+                  : []),
+                ...(item.concerns ?? []).map((text) => ({
+                  label: "Concern",
+                  text,
+                })),
+              ],
         ),
       };
     }

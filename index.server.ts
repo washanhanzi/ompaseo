@@ -15,6 +15,7 @@ import { homes, project, root } from "./server/home.ts";
 import { browse, selectedTarget } from "./server/directories.ts";
 import { turnCounts } from "./server/usage.ts";
 import { newGoal } from "./server/model.ts";
+import { registerTools } from "./server/tools.ts";
 import { Paseo } from "./server/paseo.ts";
 
 export default function contribute(server: PluginServerContext) {
@@ -40,6 +41,8 @@ export default function contribute(server: PluginServerContext) {
       broadcast();
     },
   );
+
+  registerTools(server, engine);
 
   function board(): Board {
     return {

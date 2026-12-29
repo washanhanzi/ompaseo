@@ -7,6 +7,7 @@ import {
 } from "../shared/agents.ts";
 import {
   text,
+  type CheckResults,
   type Evidence,
   type Job,
   type Updates,
@@ -60,6 +61,8 @@ export type Attempt = Job & {
   result?: string;
   outcome?: WorkerOutcome;
   evidenceIds: string[];
+  checkResults?: CheckResults;
+  concerns?: string[];
 };
 export type Task = {
   id: string;
@@ -137,6 +140,7 @@ export type Goal = {
   evidenceRevision: number;
   evidence: IndexedEvidence[];
   decisions: string[];
+  skillInstructions: Record<string, string>;
   coordinator?: string;
   tasks: Task[];
   attempts: Attempt[];
@@ -207,6 +211,7 @@ export function registerAttempt(g: Goal, attempt: Attempt) {
 
 // Upgrade old snapshots in memory. The next durable write saves the indexes.
 export function normalizeGoal(g: Goal) {
+  g.skillInstructions ??= {};
   if (g.tasks) return g;
   g.tasks = [];
   g.criterionIndex = [];
@@ -263,6 +268,7 @@ export function newGoal(
     evidenceRevision: 0,
     evidence: [],
     decisions: [],
+    skillInstructions: {},
     tasks: [],
     attempts: [],
     turns: [],
