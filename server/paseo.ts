@@ -108,6 +108,59 @@ function running(a: PaseoAgent) {
   );
 }
 
+// A manual message in the managed tab belongs to the user. If we cannot
+// account for the entire conversation, leave it intact and use a new tab.
+export async function rewindCoordinator(g: Goal, ref: PaseoAgentHandle) {
+  const row = (await ref.refresh())?.agent;
+  const target = agentTarget(g, "coordinator");
+  if (
+    !row ||
+    row.id !== g.coordinator ||
+    row.archivedAt ||
+    row.metadata?.["ompaseo.goal"] !== g.id ||
+    row.metadata?.["ompaseo.role"] !== "coordinator" ||
+    row.cwd !== target.cwd ||
+    (target.workspaceId && row.workspaceId !== target.workspaceId) ||
+    !row.capabilities?.supportsRewindConversation ||
+    running(row) ||
+    row.pendingPermissions.length
+  )
+    return false;
+
+  const managed = new Set(
+    g.turns
+      .filter(
+        (t) =>
+          t.role === "coordinator" && t.agent === row.id && t.phase === "ended",
+      )
+      .map((t) => t.id),
+  );
+  let first: string | undefined;
+  for await (const page of ref.timeline.pages()) {
+    if (page.error || page.gap || page.staleCursor) return false;
+    for (const { item } of page.entries.slice().reverse()) {
+      if (item.type !== "user_message") continue;
+      const id = item.clientMessageId ?? item.messageId;
+      if (!id || !managed.delete(id)) return false;
+      first = item.messageId ?? id;
+    }
+  }
+  if (!first) return false;
+  const queue = await ref.queue.list();
+  if (queue.held || queue.items.length) return false;
+  const latest = (await ref.refresh())?.agent;
+  if (
+    !latest ||
+    latest.updatedAt !== row.updatedAt ||
+    running(latest) ||
+    latest.pendingPermissions.length
+  )
+    return false;
+  // The SDK also gates rewind on the remote host's features.rewind flag.
+  await ref.rewind({ messageId: first, mode: "conversation" });
+  return true;
+}
+
 export class Paseo implements Adapter {
   private readonly connection;
   private readonly configs: Settings[];
@@ -408,6 +461,12 @@ export class Paseo implements Adapter {
         unknown: "Unable to reconcile " + g.target.host + ": " + String(error),
       };
     }
+  }
+
+  async rewind(g: Goal) {
+    if (!g.coordinator) return false;
+    const api = await this.scope(agentTarget(g, "coordinator").host);
+    return rewindCoordinator(g, api.agents.ref(g.coordinator));
   }
 
   async send(g: Goal, t: Turn) {

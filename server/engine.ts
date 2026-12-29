@@ -23,6 +23,7 @@ export interface Adapter {
     goal: Goal,
   ): Promise<{ id: string; cwd: string; repositories?: Repository[] }>;
   observe(goal: Goal): Promise<Observation>;
+  rewind?(goal: Goal): Promise<boolean>;
   send(goal: Goal, turn: Turn): Promise<string | undefined>;
   stop(host: string, agent: string): Promise<void>;
 }
@@ -208,8 +209,31 @@ export class Engine {
         apply({ type: "stop", agent: effect.agent });
       } else if (effect.type === "send") {
         if (this.controls.has(id)) return;
-        const workspaceId = await this.adapter.send(goal, effect.turn);
-        apply({ type: "ack", id: effect.turn.id, workspaceId });
+        let turn = effect.turn;
+        // A fresh agent is already durable. Only try rewind when first
+        // creating this outbox entry. After a crash never rewind a retry.
+        if (
+          turn.rotated &&
+          current.coordinator &&
+          this.adapter.rewind &&
+          !current.turns.some((t) => t.id === turn.id)
+        ) {
+          const reused = await this.adapter
+            .rewind({ ...goal, coordinator: current.coordinator })
+            .catch(() => false);
+          if (reused) {
+            turn = { ...turn, agent: current.coordinator, first: false };
+            goal = {
+              ...goal,
+              coordinator: turn.agent,
+              turns: goal.turns.map((t) => (t.id === turn.id ? turn : t)),
+            };
+            this.save(goal);
+          }
+          if (this.controls.has(id)) return;
+        }
+        const workspaceId = await this.adapter.send(goal, turn);
+        apply({ type: "ack", id: turn.id, workspaceId });
       }
     }
     if (

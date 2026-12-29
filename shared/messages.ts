@@ -34,6 +34,7 @@ export const job = z.object({
 });
 export const inspect = z.object({
   tool: z.enum([
+    "get_document",
     "get_task",
     "get_evidence",
     "get_decision",
@@ -68,7 +69,14 @@ const changes = z
   .optional()
   .catch(undefined);
 export type Changes = z.infer<typeof changes>;
+const documentUpdate = z.object({
+  id: z.string().regex(/^[A-Z][A-Z0-9_-]{0,62}\.md$/),
+  markdown: z.string().min(1).max(32000),
+  append: z.boolean().optional(),
+});
 export const plan = z.object({
+  resetContext: z.boolean().optional(),
+  documents: z.array(documentUpdate).min(1).max(64).optional(),
   changes,
   phases: z
     .array(z.object({ name: text, criteria: z.array(text).min(1) }))

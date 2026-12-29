@@ -61,6 +61,7 @@ export type Target = {
 };
 export type PlannedJob = Job & { taskId: string };
 export type Attempt = Job & {
+  phaseIndex?: number;
   id: string;
   taskId: string;
   revision: number;
@@ -123,6 +124,7 @@ export type Finding = {
   superseded?: boolean;
 };
 export type Review = {
+  turnId?: string;
   design?: boolean;
   advice?: z.infer<typeof designAdvice>;
   id: string;
@@ -187,6 +189,9 @@ export type Goal = {
   skillInstructions: Record<string, string>;
   questions: Question[];
   coordinator?: string;
+  rotateCoordinator?: boolean;
+  notes?: Record<string, string>;
+  archivedDocuments?: Record<number, Record<string, string>>;
   backlog: PlannedJob[];
   tasks: Task[];
   attempts: Attempt[];

@@ -1,5 +1,6 @@
 import {
   designAdvice,
+  inspect,
   ask,
   readUpdates,
   reportOutcome,
@@ -11,6 +12,12 @@ import {
   reopenSuperseded,
   unresolved,
 } from "./findings.ts";
+import {
+  documentError,
+  documents,
+  phaseFile,
+  updateDocuments,
+} from "./documents.ts";
 import { currentPhase, validatePhases } from "./phases.ts";
 import { expandAssignments } from "./assignments.ts";
 import { coordinatorInstruction, wakeReason } from "./updates.ts";
@@ -18,6 +25,7 @@ import { selectWorker, answerWorker, contextFull } from "./sessions.ts";
 import { scopedCorrection, reviewOwners } from "./review.ts";
 import {
   dependentTasks,
+  occupied,
   validateJobs,
   eligibleJobs,
   blockedJobs,
@@ -142,7 +150,7 @@ function queue(
   g: Goal,
   role: Turn["role"],
   instruction: string,
-  worker?: string,
+  existingAgent?: string,
   reason?: string,
 ): Turn {
   const hex = digest([g.id, g.turns.length]).slice(0, 32);
@@ -153,9 +161,15 @@ function queue(
   // Only rotate where the scheduler has already established an idle turn
   // boundary. A retry of a queued message keeps its original session.
   const rotate =
-    role === "coordinator" && g.coordinator && contextFull(g, g.coordinator);
+    role === "coordinator" &&
+    g.coordinator &&
+    (g.rotateCoordinator || contextFull(g, g.coordinator));
   const session =
-    role === "coordinator" ? (rotate ? undefined : g.coordinator) : worker;
+    role === "coordinator"
+      ? rotate
+        ? undefined
+        : g.coordinator
+      : existingAgent;
   const turn: Turn = {
     id,
     role,
@@ -169,8 +183,11 @@ function queue(
     instruction,
     revision: g.revision,
   };
-  if (role === "coordinator") g.coordinator = turn.agent;
-  if (role === "verifier") g.activeReview = id;
+  if (role === "coordinator") {
+    g.coordinator = turn.agent;
+    delete g.rotateCoordinator;
+  }
+  if (role === "verifier" && !session) g.activeReview = id;
   turn.message = prompt(g, turn);
   g.turns.push(turn);
   g.quietSince = undefined;
@@ -182,7 +199,7 @@ function invalidate(g: Goal, reason: string) {
   const review = g.reviews.find((r) => r.id === g.activeReview);
   if (review) {
     review.invalid = reason;
-    const turn = g.turns.find((t) => t.id === review.id)!;
+    const turn = g.turns.find((t) => t.id === (review.turnId ?? review.id))!;
     if (turn.phase !== "ended") turn.phase = "void";
     g.activeReview = undefined;
   }
@@ -248,6 +265,8 @@ function finishReview(
     case "PASS":
       if (review.snapshot.phase) {
         g.phaseIndex = (g.phaseIndex ?? 0) + 1;
+        // Also rotate if integration later returns to planning for repairs.
+        g.rotateCoordinator = true;
         reopenSuperseded(g);
         g.allowScopedRework = g.reviewWhenComplete = false;
         g.status = "RUNNING";
@@ -255,8 +274,11 @@ function finishReview(
         const next = currentPhase(g);
         if (next)
           g.pending.push(
-            "Checkpoint passed. Plan only the next phase: " +
-              JSON.stringify(next),
+            "Checkpoint passed. Continue with " +
+              phaseFile(g.phaseIndex) +
+              " (" +
+              next.name +
+              ").",
           );
         else g.ready = true;
         return;
@@ -364,7 +386,11 @@ function collect(g: Goal, t: Turn, view: Observation, now: number) {
     if (t.revision && t.revision !== g.revision) return;
     const data = plan.safeParse(output).data;
     if (!data) {
-      if (output && typeof output === "object" && "jobs" in output)
+      if (output && typeof output === "object" && "documents" in output)
+        g.pending.push(
+          "Plan rejected. Check the plan and documents. Use uppercase Markdown filenames and nonempty markdown up to 32000 characters per update.",
+        );
+      else if (output && typeof output === "object" && "jobs" in output)
         g.pending.push(
           "Plan rejected. Check the job fields, T IDs, dependency references and batch size.",
         );
@@ -373,6 +399,8 @@ function collect(g: Goal, t: Turn, view: Observation, now: number) {
     t.changes = data.changes;
     if (data.inspect) {
       const mixed =
+        data.resetContext ||
+        data.documents ||
         data.replacePending ||
         data.answers?.length ||
         data.jobs.length ||
@@ -418,9 +446,10 @@ function collect(g: Goal, t: Turn, view: Observation, now: number) {
       g.pending.push(expanded.error);
       return;
     }
-    const phaseError = validatePhases(g, data, expanded.jobs);
-    if (phaseError) {
-      g.pending.push("Plan rejected. " + phaseError);
+    const planError =
+      validatePhases(g, data, expanded.jobs) ?? documentError(g, data);
+    if (planError) {
+      g.pending.push("Plan rejected. " + planError);
       return;
     }
     const pending = data.replacePending ? [] : g.backlog;
@@ -454,6 +483,7 @@ function collect(g: Goal, t: Turn, view: Observation, now: number) {
       g.phases = data.phases;
       g.phaseIndex = 0;
     }
+    if (data.documents) updateDocuments(g, data.documents);
     g.skillInstructions = expanded.skills;
     if (data.criteria && digest(data.criteria) !== digest(g.criteria)) {
       g.criteria = [...new Set(data.criteria)];
@@ -477,6 +507,17 @@ function collect(g: Goal, t: Turn, view: Observation, now: number) {
       g.reviewWhenComplete = data.reviewWhenComplete ?? false;
       g.allowScopedRework = data.allowScopedRework ?? false;
     }
+    if (data.resetContext) g.rotateCoordinator = true;
+    if (
+      (data.resetContext || (data.documents && !data.evidence.length)) &&
+      !data.jobs.length &&
+      !data.answers?.length &&
+      !data.ready &&
+      !g.wake &&
+      !pending.length &&
+      !g.tasks.some(occupied)
+    )
+      g.pending.push("Continue current work from PLAN.md.");
     g.ready = data.ready;
     g.backlog = [...pending, ...batch.jobs];
   }
@@ -526,6 +567,7 @@ function dispatchJob(g: Goal, job: Job, view: Observation) {
     id: next.id,
     taskId,
     revision: next.revision,
+    phaseIndex: g.phaseIndex,
     turnIds: [next.id],
     evidenceIds: [],
     agent: next.agent,
@@ -651,8 +693,11 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
       t.phase = "void";
       const job = g.attempts.find((a) => a.id === t.attemptId);
       if (job) setStatus(g, job, "cancelled");
+      // An amendment can race with rewind before the new prompt is sent.
+      // The empty conversation still needs full startup instructions.
+      if (t.rotated && !t.first) g.rotateCoordinator = true;
       // An unsent update may also contain earlier amendments or worker results.
-      if (t.role === "coordinator" && !t.first)
+      if (t.role === "coordinator" && !t.first && !t.rotated)
         g.pending.unshift(
           ...readUpdates(t.instruction).filter(
             (item) =>
@@ -690,9 +735,7 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
     for (const t of g.turns)
       if (t.agent === g.coordinator && t.phase === "queued") t.phase = "void";
     g.coordinator = undefined;
-    g.pending.push(
-      "Reconstruct the coordinator session from saved goal records.",
-    );
+    g.pending.push("Read PLAN.md and STATUS.md to resume current work.");
   }
   if (g.wake && g.wake.at <= now) {
     g.pending.push("Recheck " + g.wake.reason);
@@ -722,15 +765,38 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
     if (typeof view.tree === "function")
       return [{ type: "readTree", read: view.tree }];
     const frozen = snapshot(g, view.tree);
-    const turn = g.turns.find((t) => t.id === current.id)!;
+    const turn = g.turns.find((t) => t.id === (current.turnId ?? current.id))!;
     if (
       current.snapshot.key !== frozen.key ||
       g.active.length ||
       g.pending.length
     ) {
       invalidate(g, "Work changed during review");
+    } else if (
+      !turn.first &&
+      turn.phase === "queued" &&
+      !view.agents[turn.agent]
+    ) {
+      invalidate(g, "Reviewer session lost during document lookup");
+      g.ready = true;
     } else if (turn.phase === "ended") {
       const observed = view.agents[turn.id];
+      const output = observed?.output;
+      const request =
+        !observed?.failed &&
+        output &&
+        typeof output === "object" &&
+        "inspect" in output &&
+        !("verdict" in output)
+          ? inspect.safeParse(output.inspect).data
+          : undefined;
+      if (request?.tool === "get_document") {
+        // Keep the same reviewer and frozen snapshot across paged reads.
+        const next = queue(g, "verifier", recordLookup(g, request), turn.agent);
+        current.turnId = next.id;
+        g.status = "VERIFYING";
+        return [{ type: "send", turn: next }];
+      }
       finishReview(
         g,
         observed?.failed ? undefined : observed?.output,
@@ -964,6 +1030,8 @@ export function reduce(
         }
         break;
       case "amend":
+        (g.archivedDocuments ??= {})[g.revision] = documents(g);
+        delete g.notes;
         g.backlog = [];
         cancelQuestions(g, "Goal revised");
         invalidate(g, "Goal revised");

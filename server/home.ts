@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { join, isAbsolute, posix, sep, win32 } from "node:path";
 import { homedir } from "node:os";
 import { z } from "zod";
+import { documentDirectory, documents } from "./documents.ts";
 import { usageReport } from "./usage.ts";
 import { atomic } from "./engine.ts";
 import { settings, type Goal, type Target, type Settings } from "./model.ts";
@@ -101,13 +102,12 @@ function stamp(file: string) {
     return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join("/");
 }
 
-function mirror(file: string, data: unknown) {
-  const json = JSON.stringify(data, null, 2);
-  const hash = createHash("sha256").update(json).digest("hex");
+function mirror(file: string, content: string) {
+  const hash = createHash("sha256").update(content).digest("hex");
   const previous = mirrors.get(file);
   if (previous?.hash === hash && previous.stamp === stamp(file)) return;
 
-  atomic(file, json);
+  atomic(file, content);
   const written = stamp(file);
   mirrors.delete(file);
   if (!written) return;
@@ -154,5 +154,16 @@ export function project(g: Goal) {
       findings: g.findings,
     },
   }))
-    mirror(join(dir, name + ".json"), data);
+    mirror(join(dir, name + ".json"), JSON.stringify(data, null, 2));
+  for (const [revision, pages] of Object.entries({
+    ...g.archivedDocuments,
+    [g.revision]: documents(g),
+  })) {
+    const folder = documentDirectory(g, Number(revision));
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    if (!lstatSync(folder).isDirectory())
+      throw Error("Expected a private goal directory.");
+    for (const [file, markdown] of Object.entries(pages))
+      mirror(join(folder, file), markdown);
+  }
 }

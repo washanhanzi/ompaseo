@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readPrompt } from "../client/timeline.ts";
+import { readDocument } from "../server/documents.ts";
 import { usageReport } from "../server/usage.ts";
 import { agentTarget } from "../server/model.ts";
 import {
@@ -272,10 +273,11 @@ test("a lost coordinator is reconstructed with live worker references", async (t
   await tick();
   assert.notEqual(goal().coordinator, fake.sent[0].agent);
   const recovered = fake.sent.at(-1)!.message!;
-  assert.match(recovered, /reuse existing file/);
+  assert.match(recovered, /PLAN.md/);
+  assert.match(readDocument(goal(), "DECISIONS.md")!, /reuse existing file/);
   assert.doesNotMatch(recovered, /cat hello.txt/);
-  assert.match(recovered, /E1/);
-  assert.ok(recovered.includes(fake.sent[1].agent));
+  assert.match(readDocument(goal(), "CRITERIA.md")!, /E1/);
+  assert.ok(readDocument(goal(), "STATUS.md")!.includes(fake.sent[1].agent));
   assert.equal(goal().attempts[0].agent, fake.sent[1].agent);
   assert.equal(fake.sent.at(-1)!.role, "coordinator");
 });

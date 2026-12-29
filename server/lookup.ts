@@ -1,4 +1,5 @@
 import type { Inspect } from "../shared/messages.ts";
+import { readDocument } from "./documents.ts";
 import type { Goal } from "./model.ts";
 
 // Page the serialized value, including unusually long individual commands.
@@ -28,6 +29,17 @@ export function lookup(g: Goal, { tool, id, offset = 0 }: Inspect): string {
     });
   }
   if (!id) return "An ID is required.";
+  if (tool === "get_document") {
+    const markdown = readDocument(g, id);
+    if (markdown === undefined) return "Unknown document in this goal.";
+    let end = offset + 4000;
+    if (/[\uD800-\uDBFF]/.test(markdown.charAt(end - 1))) end--;
+    return JSON.stringify({
+      id,
+      markdown: markdown.slice(offset, end),
+      nextOffset: end < markdown.length ? end : undefined,
+    });
+  }
   let result: unknown;
   switch (tool) {
     case "get_task": {

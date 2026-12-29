@@ -2,7 +2,7 @@
   "id": "ompaseo",
   "media": [],
   "requirements": {
-    "paseo": ">=0.22.4"
+    "paseo": ">=0.23.0"
   },
   "name": "Goal inbox"
 }

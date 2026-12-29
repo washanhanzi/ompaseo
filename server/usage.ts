@@ -137,7 +137,7 @@ function automaticRepairs(
 
 export function usageReport(g: Goal) {
   const attempts = new Map(g.attempts.map((a) => [a.id, a]));
-  const reviews = new Map(g.reviews.map((r) => [r.id, r]));
+  const reviews = new Map(g.reviews.map((r) => [r.turnId ?? r.id, r]));
   const done = g.history?.find((item) => item.status === "DONE");
   return {
     goalId: g.id,

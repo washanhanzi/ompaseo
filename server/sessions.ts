@@ -3,9 +3,13 @@ import type { Attempt, Goal, Job, Observation } from "./model.ts";
 // Use the latest measured occupancy for this session. Token billing fields
 // can be cumulative and cannot stand in for context usage.
 export function contextFull(g: Goal, agent: string): boolean {
-  const usage = g.turns.findLast((turn) => {
+  // A rewind retains the agent ID. Measurements from before the reset
+  // must not trigger another reset when the new turn has no sample.
+  const start = g.turns.findLastIndex((t) => t.agent === agent && t.rotated);
+  const usage = g.turns.findLast((turn, index) => {
     const sample = turn.receipt?.lastUsage;
     return (
+      index >= start &&
       turn.agent === agent &&
       turn.phase === "ended" &&
       sample?.contextWindowUsedTokens !== undefined &&

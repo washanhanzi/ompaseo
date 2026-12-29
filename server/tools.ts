@@ -48,6 +48,8 @@ export function managedTurn(g: Goal | undefined, agent: Caller) {
 }
 
 const reads = {
+  get_document:
+    "Read one goal Markdown page by filename, starting with PLAN.md.",
   get_task:
     "Read a task by T ID, including its most recent attempt and results.",
   get_evidence:

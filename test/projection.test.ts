@@ -13,6 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { project } from "../server/home.ts";
+import { readDocument } from "../server/documents.ts";
+import { setup, task } from "./harness.ts";
 import { newGoal, settings } from "../server/model.ts";
 
 function projection(t: TestContext) {
@@ -77,4 +79,61 @@ test("a replaced projection directory cannot redirect private goal records elsew
   symlinkSync(other, dir);
   assert.throws(() => project(goal), /private goal directory/);
   assert.deepEqual(readdirSync(other), []);
+});
+
+test("a redirected Markdown directory cannot overwrite checkout files", (t) => {
+  const { dir, goal } = projection(t);
+  const folder = join(dir, "r1");
+  const target = join(dir, "PLAN.md");
+  writeFileSync(target, "outside");
+  rmSync(folder, { recursive: true });
+  symlinkSync(dir, folder);
+  assert.throws(() => project(goal), /private goal directory/);
+  assert.equal(readFileSync(target, "utf8"), "outside");
+});
+
+test("accepted Markdown survives restarts and amendments without stale phase notes entering a new revision", async (t) => {
+  const { goal, tick, fake, restart } = setup(t);
+  await tick();
+  const id = "DESIGN.md";
+  const first = { id, markdown: "## Encoding" };
+  fake.finish({
+    documents: [first],
+    phases: [{ name: "Write", criteria: ["greeting"] }],
+  });
+  await tick();
+  fake.finish({ documents: [{ id, markdown: "UTF-8", append: true }] });
+  await tick();
+  restart();
+  project(goal());
+  const path = join(goal().config.home, "goals", goal().id, "r1", id);
+  const text = readFileSync(path, "utf8");
+  assert.equal(text, "## Encoding\n\nUTF-8");
+  writeFileSync(path, "untrusted");
+  await tick({ type: "amend", text: "Change encoding." });
+  restart();
+  project(goal());
+  assert.equal(readFileSync(path, "utf8"), text);
+  assert.equal(readDocument(goal(), "r1/DESIGN.md"), text);
+  assert.equal(readDocument(goal(), id), undefined);
+  assert.match(readDocument(goal(), "PLAN.md")!, /r1\/PLAN.md/);
+  assert.match(readDocument(goal(), "REQUEST.md")!, /Change encoding/);
+});
+
+test("a rejected plan cannot change notes, override generated pages or escape the goal", async (t) => {
+  const { goal, tick, fake } = setup(t);
+  await tick();
+  for (const id of ["../ESCAPE.md", "REQUEST.md", "PHASE-9.md", "DESIGN.md"]) {
+    fake.finish({
+      documents: [
+        { id: "NOTES.md", markdown: "partial" },
+        { id, markdown: "invalid" },
+      ],
+      jobs: [id === "DESIGN.md" ? { ...task, criteria: ["unknown"] } : task],
+    });
+    await tick();
+    assert.equal(goal().attempts.length, 0);
+    assert.equal(readDocument(goal(), "NOTES.md"), undefined);
+    assert.match(fake.sent.at(-1)!.instruction, /Plan rejected/);
+  }
 });
