@@ -341,7 +341,11 @@ function collect(g: Goal, t: Turn, view: Observation, now: number) {
       return;
     }
     try {
-      for (const reply of data.answers ?? []) answerQuestion(g, t, reply);
+      if (data.answers?.length) {
+        const batch = { ...g, questions: g.questions.map((q) => ({ ...q })) };
+        for (const reply of data.answers) answerQuestion(batch, t, reply);
+        g.questions = batch.questions;
+      }
     } catch (error) {
       g.pending.push("Correct the answer: " + String(error));
       return;

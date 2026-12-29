@@ -167,3 +167,29 @@ test("a worker can ask a question on its first observed turn after a permission 
   assert.equal(fake.sent.at(-1)!.role, "coordinator");
   assert.ok(fake.sent.at(-1)!.instruction.includes(question.question));
 });
+
+test("a rejected answer batch cannot wake any worker with a partially accepted answer", async (t) => {
+  const { fake, tick, restart, goal } = setup(t);
+  await tick();
+  fake.finish({ jobs: [task] });
+  await tick();
+  const worker = fake.sent[1];
+  fake.finish({ question: "Which encoding?" });
+  await tick();
+  fake.finish({
+    answers: [
+      { questionId: "Q1", answer: "UTF-16" },
+      { questionId: "Q99", answer: "Unknown question" },
+    ],
+  });
+  await tick();
+  restart();
+  assert.equal(goal().questions[0].answer, undefined);
+  assert.equal(fake.sent.at(-1)!.role, "coordinator");
+  fake.finish({ answers: [{ questionId: "Q1", answer: "UTF-8" }] });
+  await tick();
+  const resumed = fake.sent.at(-1)!;
+  assert.equal(resumed.agent, worker.agent);
+  assert.match(resumed.instruction, /UTF-8/);
+  assert.doesNotMatch(resumed.instruction, /UTF-16/);
+});
