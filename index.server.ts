@@ -7,13 +7,15 @@ import {
   control,
   dispatch,
   goalDrafts,
+  goalEvidence,
+  goalHistory,
   rolePreferences,
   type Board,
 } from "./shared/inbox.ts";
 import { Engine, Store } from "./server/engine.ts";
 import { homes, project, root } from "./server/home.ts";
 import { browse, selectedTarget } from "./server/directories.ts";
-import { turnCounts } from "./server/usage.ts";
+import { activeGoals, historyPage, evidencePage } from "./server/inbox.ts";
 import { newGoal } from "./server/model.ts";
 import { registerTools } from "./server/tools.ts";
 import { Paseo } from "./server/paseo.ts";
@@ -53,61 +55,7 @@ export default function contribute(server: PluginServerContext) {
         verifier,
       })),
       hosts,
-      goals: [...engine.goals.values()].reverse().map((g) => {
-        const last = g.reviews.at(-1);
-        const projectPath =
-          g.workspaceSource?.kind === "worktree"
-            ? g.workspaceSource.cwd
-            : g.target.cwd;
-        const active = new Set(g.active);
-        for (const t of g.turns)
-          if (t.phase === "queued" || t.phase === "sent")
-            active.add(t.role + " · " + t.phase + " · " + t.agent.slice(0, 8));
-        if (g.wake)
-          active.add(g.wake.reason + " · " + new Date(g.wake.at).toISOString());
-        return {
-          id: g.id,
-          name: g.config.name,
-          request: g.request,
-          target:
-            (hosts.find((h) => h.host === g.target.host)?.label ??
-              g.target.host) +
-            " · " +
-            g.target.cwd,
-          project:
-            g.target.workspaceName ??
-            (projectPath.split(/[\\/]/).pop() || projectPath),
-          workspace: g.target.workspaceId
-            ? {
-                workspaceId: g.target.workspaceId,
-                serverId: g.target.host === "local" ? undefined : g.target.host,
-              }
-            : undefined,
-          turns: turnCounts(g),
-          status: g.status,
-          permission: !!g.permission,
-          active: [...active],
-          reason: errors.get(g.id) ?? g.reason,
-          verdict:
-            last?.invalid ??
-            last?.verdict?.verdict ??
-            (last ? "Review in progress" : "Awaiting review"),
-          evidence: g.evidence.map(
-            (e) =>
-              e.id +
-              (e.goalRevision === g.revision
-                ? " · "
-                : " · previous revision · ") +
-              e.criterion +
-              " · " +
-              e.path +
-              " @ " +
-              e.revision +
-              " · " +
-              e.check,
-          ),
-        };
-      }),
+      ...activeGoals(engine.goals.values(), hosts, errors),
     };
   }
 
@@ -178,6 +126,12 @@ export default function contribute(server: PluginServerContext) {
       listeners.delete(push);
     };
   });
+  server.handle(goalHistory, ({ offset }) =>
+    historyPage(engine.goals.values(), hosts, errors, offset),
+  );
+  server.handle(goalEvidence, ({ id, revision, offset }) =>
+    evidencePage(engine.goals.get(id), revision, offset),
+  );
   server.handle(directories, async ({ host, cwd }) => {
     if (!hosts.some((h) => h.host === host))
       throw Error("Host unavailable. Choose another host.");

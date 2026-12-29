@@ -1,6 +1,7 @@
 import {
   useAgent,
   useSubscription,
+  useRpc,
   type PluginComposerPillItemProps,
   type PluginClientContext,
   type PluginScreenProps,
@@ -10,10 +11,10 @@ import { ComposerPill, Icon, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { View, Text, ScrollView } from "react-native";
 import { Composer } from "./client/composer.tsx";
-import { GoalRow, resolved } from "./client/goal.tsx";
+import { GoalRow, Pages } from "./client/goal.tsx";
 import { registerTimeline } from "./client/goal-message.tsx";
 import { row } from "./client/controls.tsx";
-import { inbox, type Board } from "./shared/inbox.ts";
+import { inbox, goalHistory, type Board } from "./shared/inbox.ts";
 import { roleLabels } from "./shared/roles.ts";
 
 function GoalIndicator({ agentId, openScreen }: PluginComposerPillItemProps) {
@@ -48,6 +49,7 @@ function Item({ currentScreen, openScreen }: PluginSidebarItemProps) {
 }
 
 function Screen({
+  host,
   theme: { colors: c },
   layout: { compact },
   navigation,
@@ -56,12 +58,42 @@ function Screen({
     homes: [],
     hosts: [],
     goals: [],
+    historyCount: 0,
   });
   const subscription = useSubscription(inbox, {}, setBoard);
   const live = subscription.status === "live";
+  const loadHistory = useRpc(goalHistory);
+  const renderGoal = (g: Board["goals"][number]) => (
+    <GoalRow
+      key={g.id}
+      goal={g}
+      hostId={host.id}
+      c={c}
+      compact={compact}
+      navigation={navigation}
+    />
+  );
   const groups = [
-    { title: "Active goals", goals: board.goals.filter((g) => !resolved(g)) },
-    { title: "History", goals: board.goals.filter(resolved) },
+    {
+      title: "Active goals",
+      count: board.goals.length,
+      content: board.goals.map(renderGoal),
+    },
+    {
+      title: "History",
+      count: board.historyCount,
+      content: (
+        <Pages
+          key={board.historyCount}
+          c={c}
+          compact={compact}
+          scope={["history", host.id, board.hosts]}
+          count={board.historyCount}
+          load={(offset) => loadHistory({ offset })}
+          render={renderGoal}
+        />
+      ),
+    },
   ];
   return (
     <ScrollView
@@ -84,8 +116,8 @@ function Screen({
         </Text>
       )}
       <Composer board={board} c={c} compact={compact} live={live} />
-      {groups.map(({ title, goals }) =>
-        goals.length ? (
+      {groups.map(({ title, count, content }) =>
+        count ? (
           <View key={title}>
             <View style={{ ...row, paddingBottom: 14, paddingHorizontal: 6 }}>
               <Text
@@ -94,22 +126,14 @@ function Screen({
                 {title}
               </Text>
               <Text style={{ color: c.foregroundMuted, fontSize: 14 }}>
-                {goals.length}
+                {count}
               </Text>
             </View>
-            {goals.map((g) => (
-              <GoalRow
-                key={g.id}
-                goal={g}
-                c={c}
-                compact={compact}
-                navigation={navigation}
-              />
-            ))}
+            {content}
           </View>
         ) : null,
       )}
-      {!board.goals.length && live && (
+      {!board.goals.length && !board.historyCount && live && (
         <View
           style={{
             alignItems: "center",

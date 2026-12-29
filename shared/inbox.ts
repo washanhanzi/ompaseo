@@ -1,4 +1,8 @@
-import { defineRpc, defineSettings, defineSubscription } from "@getpaseo/plugin";
+import {
+  defineRpc,
+  defineSettings,
+  defineSubscription,
+} from "@getpaseo/plugin";
 import { z } from "zod";
 import { agentSelections, providerModel } from "./agents.ts";
 
@@ -35,7 +39,8 @@ const card = z.object({
   reason: z.string(),
   active: z.array(z.string()),
   verdict: z.string(),
-  evidence: z.array(z.string()),
+  evidenceCount: z.number().int().nonnegative(),
+  revision: z.number().int().nonnegative(),
   permission: z.boolean(),
   turns: z.object({
     total: z.number(),
@@ -55,6 +60,7 @@ const board = z.object({
   ),
   hosts: z.array(z.object({ host: text, label: text })),
   goals: z.array(card),
+  historyCount: z.number().int().nonnegative(),
 });
 export type Board = z.infer<typeof board>;
 export const rolePreferences = defineSettings({
@@ -67,6 +73,18 @@ export const inbox = defineSubscription({
   name: "goals.inbox",
   input: z.object({}),
   event: board,
+});
+export const pageSize = 10;
+const page = z.object({ offset: z.number().int().nonnegative() });
+export const goalHistory = defineRpc({
+  name: "goals.history",
+  input: page,
+  output: z.array(card),
+});
+export const goalEvidence = defineRpc({
+  name: "goals.evidence",
+  input: page.extend({ id: text, revision: z.number().int().nonnegative() }),
+  output: z.array(z.string()),
 });
 export const directories = defineRpc({
   name: "goals.directories",

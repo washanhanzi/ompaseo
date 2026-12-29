@@ -1,13 +1,19 @@
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useState, type ReactNode } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
-import { control, type Board } from "../shared/inbox.ts";
+import {
+  control,
+  goalEvidence,
+  pageSize,
+  type Board,
+} from "../shared/inbox.ts";
 import { Button, row, wrap, type Colors } from "./controls.tsx";
 
 type Goal = Board["goals"][number];
 
-export function resolved(g: Goal) {
+function resolved(g: Goal) {
   return g.status === "DONE" || g.status === "CANCELLED";
 }
 
@@ -22,18 +28,88 @@ const statusIcons: Record<string, string> = {
   QUEUED: "ListOrdered",
 };
 
+// Include both the scope and the live count in the query key. A late RPC for
+// a previous revision or a page displaced by new records cannot replace it.
+export function Pages<T>({
+  scope,
+  count,
+  load,
+  render,
+  c,
+  compact,
+}: {
+  scope: unknown[];
+  count: number;
+  load: (offset: number) => Promise<T[]>;
+  render: (item: T, i: number) => ReactNode;
+  c: Colors;
+  compact: boolean;
+}) {
+  const [offset, setOffset] = useState(0);
+  const { data, error, refetch } = useQuery({
+    queryKey: ["ompaseo", ...scope, count, offset],
+    queryFn: () => load(offset),
+    retry: false,
+    gcTime: 0,
+  });
+  return (
+    <>
+      {error ? (
+        <View style={wrap}>
+          <Text style={{ color: c.statusDanger }}>{error.message}</Text>
+          <Button
+            c={c}
+            compact={compact}
+            label="Retry"
+            onPress={() => void refetch()}
+          />
+        </View>
+      ) : data ? (
+        data.map(render)
+      ) : (
+        <Text style={{ color: c.foregroundMuted }}>Loading…</Text>
+      )}
+      {count > pageSize && (
+        <View style={wrap}>
+          <Button
+            c={c}
+            compact={compact}
+            disabled={!offset}
+            label="Previous"
+            onPress={() => setOffset(offset - pageSize)}
+          />
+          <Text style={{ color: c.foregroundMuted }}>
+            {offset + 1}–{Math.min(offset + pageSize, count)} of {count}
+          </Text>
+          <Button
+            c={c}
+            compact={compact}
+            disabled={offset + pageSize >= count}
+            label="Next"
+            onPress={() => setOffset(offset + pageSize)}
+          />
+        </View>
+      )}
+    </>
+  );
+}
+
 export function GoalRow({
   goal: g,
+  hostId,
   c,
   compact,
   navigation,
 }: {
   goal: Goal;
+  hostId: string;
   navigation: PluginScreenProps["navigation"];
   c: Colors;
   compact: boolean;
 }) {
   const change = useRpc(control);
+  const loadEvidence = useRpc(goalEvidence);
+  const [showEvidence, reveal] = useState(false);
   const workspace = g.workspace;
   const [text, edit] = useState("");
   const [expanded, toggle] = useState(!resolved(g));
@@ -157,7 +233,7 @@ export function GoalRow({
               </Text>
             ))}
           </View>
-          {(g.verdict !== "Awaiting review" || g.evidence.length > 0) && (
+          {(g.verdict !== "Awaiting review" || g.evidenceCount > 0) && (
             <View
               style={{
                 borderLeftWidth: 2,
@@ -169,11 +245,44 @@ export function GoalRow({
               <Text style={{ color: c.foreground, fontWeight: "500" }}>
                 Review · {g.verdict}
               </Text>
-              {g.evidence.map((e, i) => (
-                <Text key={i} selectable style={secondary}>
-                  {e}
-                </Text>
-              ))}
+              {g.evidenceCount > 0 && (
+                <View style={row}>
+                  <Button
+                    compact={compact}
+                    c={c}
+                    label={
+                      showEvidence
+                        ? "Hide evidence"
+                        : `Show evidence (${g.evidenceCount})`
+                    }
+                    onPress={() => reveal(!showEvidence)}
+                  />
+                </View>
+              )}
+              {showEvidence && g.evidenceCount > 0 && (
+                <Pages
+                  key={g.revision}
+                  c={c}
+                  compact={compact}
+                  scope={[
+                    "evidence",
+                    hostId,
+                    g.id,
+                    g.revision,
+                    g.turns.total,
+                    g.status,
+                  ]}
+                  count={g.evidenceCount}
+                  load={(offset) =>
+                    loadEvidence({ id: g.id, revision: g.revision, offset })
+                  }
+                  render={(e, i) => (
+                    <Text key={i} selectable style={secondary}>
+                      {e}
+                    </Text>
+                  )}
+                />
+              )}
             </View>
           )}
           {workspace && navigation && (
