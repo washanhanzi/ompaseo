@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { setup, task, proof, gap, pass, reject } from "./harness.ts";
+import {
+  setup,
+  task,
+  proof,
+  gap,
+  resolvedPass,
+  regression,
+  reject,
+} from "./harness.ts";
 
 const job = { ...task, taskId: "T1", criteria: [proof.criterion] };
 const plan = { reviewWhenComplete: true, allowScopedRework: true, jobs: [job] };
@@ -10,7 +18,10 @@ const completed = {
   checks: { passed: 1, failed: 0, skipped: 0 },
   evidence: [proof],
 };
-const updated = { ...completed, evidence: [{ ...proof, revision: "r3" }] };
+const updated = {
+  ...completed,
+  evidence: [{ ...proof, regression, revision: "r3" }],
+};
 const finding = { ...gap, taskId: job.taskId, path: proof.path };
 const rework = { ...reject, findings: [finding] };
 
@@ -41,7 +52,7 @@ test("authorized scoped rework goes to the owner and requires a fresh verifier w
   assert.notEqual(second.agent, review.agent);
   assert.match(second.instruction, /r3/);
   assert.notEqual(goal().status, "DONE");
-  fake.finish(pass);
+  fake.finish(resolvedPass("E2"));
   await tick();
   assert.equal(goal().status, "DONE");
   assert.deepEqual(

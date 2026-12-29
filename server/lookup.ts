@@ -54,6 +54,7 @@ export function lookup(g: Goal, { tool, id, offset = 0 }: Inspect): string {
           revision: review.snapshot.revision,
           invalid: review.invalid,
           verdict: review.verdict,
+          advice: review.advice,
         };
     }
   }

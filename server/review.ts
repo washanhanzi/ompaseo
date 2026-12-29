@@ -88,5 +88,6 @@ export function scopedCorrection(
     skills,
     dependsOn: route.attempt.dependsOn,
     correction: result.findings,
+    findingIds: result.findings.map((f) => f.id!).filter(Boolean),
   };
 }

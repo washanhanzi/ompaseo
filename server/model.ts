@@ -7,6 +7,7 @@ import {
 } from "../shared/agents.ts";
 import {
   text,
+  type designAdvice,
   type Answer,
   type Ask,
   type CheckResults,
@@ -35,6 +36,7 @@ export const settings = z.object({
   settleMs: z.number().int().nonnegative().default(5000),
   silentMs: z.number().int().positive().default(1800000),
   maxWorkers: z.number().int().positive().max(64).default(8),
+  designAfter: z.number().int().positive().optional(),
   maxStalls: z.number().int().positive().default(2),
 });
 export type Settings = z.infer<typeof settings>;
@@ -103,7 +105,20 @@ export type Snapshot = {
   evidence: IndexedEvidence[];
   tree: string;
 };
+export type Gap = Extract<Verdict, { verdict: "REWORK" }>["findings"][number];
+export type Finding = {
+  id: string;
+  revision: number;
+  original: Gap;
+  latest: Gap;
+  reports: string[];
+  attempts: string[];
+  evidenceFloor: number;
+  verifiedBy?: string;
+};
 export type Review = {
+  design?: boolean;
+  advice?: z.infer<typeof designAdvice>;
   id: string;
   snapshot: Snapshot;
   verdict?: Verdict;
@@ -168,6 +183,8 @@ export type Goal = {
   attempts: Attempt[];
   turns: Turn[];
   reviews: Review[];
+  findings: Finding[];
+  designPending?: boolean;
   activeReview?: string;
   correction?: Snapshot;
   stalls: number;
@@ -249,6 +266,27 @@ export function normalizeGoal(g: Goal) {
   g.skillInstructions ??= {};
   g.backlog ??= [];
   g.questions ??= [];
+  if (!g.findings) {
+    g.findings = [];
+    // Upgrade the last outstanding review without reviving resolved history.
+    const review = g.reviews.findLast(
+      (r) => !r.invalid && r.snapshot.revision === g.revision && r.verdict,
+    );
+    if (review?.verdict?.verdict === "REWORK") {
+      for (const gap of review.verdict.findings) {
+        gap.id = "F" + (g.findings.length + 1);
+        g.findings.push({
+          id: gap.id,
+          revision: g.revision,
+          original: gap,
+          latest: gap,
+          reports: [review.id],
+          attempts: [],
+          evidenceFloor: g.evidence.length,
+        });
+      }
+    }
+  }
   // A legacy non-permission block was waiting for a human decision.
   // Preserve its context and return it to the coordinator once.
   if (g.status === "BLOCKED" && !g.permission) {
@@ -322,6 +360,7 @@ export function newGoal(
     attempts: [],
     turns: [],
     reviews: [],
+    findings: [],
     stalls: 0,
     errors: 0,
     pending: ["Plan and begin this goal."],

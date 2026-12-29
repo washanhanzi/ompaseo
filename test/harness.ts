@@ -108,3 +108,22 @@ export function setup(
     goal: () => engine.goals.get("g")!,
   };
 }
+
+export const regression = {
+  findingId: "F1",
+  reproduction: "hello.txt was absent",
+  result: "hello.txt contains HELLO",
+  preservation: "Existing proof.txt unchanged",
+};
+export function resolvedPass(evidenceId: string) {
+  return {
+    ...pass,
+    resolutions: [
+      {
+        id: "F1",
+        evidenceId,
+        verification: "Compared greeting bytes and unchanged proof",
+      },
+    ],
+  };
+}

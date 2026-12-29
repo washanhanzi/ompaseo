@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { usageReport } from "../server/usage.ts";
-import { gap, pass, proof, reject, setup, task } from "./harness.ts";
+import {
+  gap,
+  resolvedPass,
+  regression,
+  proof,
+  reject,
+  setup,
+  task,
+} from "./harness.ts";
 
 const complete = {
   outcome: "completed",
@@ -87,7 +95,10 @@ for (const manual of [false, true]) {
       await tick();
       fake.finish(rework);
       await tick();
-      fake.finish({ ...complete, evidence: [{ ...proof, revision: "r3" }] });
+      fake.finish({
+        ...complete,
+        evidence: [{ ...proof, regression, revision: "r3" }],
+      });
       await tick();
       fake.finish(manual ? rework : undefined);
       await tick();
@@ -99,11 +110,14 @@ for (const manual of [false, true]) {
           reviewWhenComplete: true,
         });
         await tick();
-        fake.finish({ ...complete, evidence: [{ ...proof, revision: "r4" }] });
+        fake.finish({
+          ...complete,
+          evidence: [{ ...proof, regression, revision: "r4" }],
+        });
       }
       await tick();
       assert.equal(fake.sent.at(-1)?.role, "verifier");
-      fake.finish(pass);
+      fake.finish(resolvedPass(manual ? "E3" : "E2"));
       await tick();
       restart();
       const { summary } = usageReport(goal());

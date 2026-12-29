@@ -140,6 +140,7 @@ export function project(g: Goal) {
       revision: g.evidenceRevision,
       evidence: g.evidence,
       reviews: g.reviews,
+      findings: g.findings,
     },
   }))
     mirror(join(dir, name + ".json"), data);

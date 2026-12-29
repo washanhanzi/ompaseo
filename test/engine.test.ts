@@ -3,7 +3,16 @@ import assert from "node:assert/strict";
 import { readPrompt } from "../client/timeline.ts";
 import { usageReport } from "../server/usage.ts";
 import { agentTarget } from "../server/model.ts";
-import { setup, task, proof, gap, reject, pass } from "./harness.ts";
+import {
+  setup,
+  task,
+  proof,
+  gap,
+  reject,
+  regression,
+  resolvedPass,
+  pass,
+} from "./harness.ts";
 
 test("quiet coordinator gets rework, reuses session, fixes gap and passes a fresh review", async (t) => {
   const { fake, tick, settle, goal, restart } = setup(t);
@@ -22,11 +31,11 @@ test("quiet coordinator gets rework, reuses session, fixes gap and passes a fres
   assert.match(fake.sent.at(-1)!.instruction, /create it/);
   fake.finish({ jobs: [task] });
   await tick();
-  fake.finish({ summary: "fixed", evidence: [proof] });
+  fake.finish({ summary: "fixed", evidence: [{ ...proof, regression }] });
   await tick();
   fake.finish({ ready: true });
   await tick();
-  fake.finish(pass);
+  fake.finish(resolvedPass("E1"));
   await tick();
   assert.equal(goal().status, "DONE");
   assert.deepEqual(

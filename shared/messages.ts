@@ -1,7 +1,17 @@
 import { z } from "zod";
 
 export const text = z.string().trim().min(1).max(8000);
+const findingId = z.string().regex(/^F[1-9]\d*$/);
 const evidence = z.object({
+  regression: z
+    .object({
+      findingId,
+      reproduction: text,
+      result: text,
+      preservation: text,
+      dispute: text.optional(),
+    })
+    .optional(),
   criterion: text,
   path: text,
   revision: text,
@@ -9,6 +19,7 @@ const evidence = z.object({
 });
 const taskId = z.string().regex(/^T[1-9]\d{0,8}$/);
 export const job = z.object({
+  findingIds: z.array(findingId).max(64).optional(),
   taskId: taskId.optional(),
   dependsOn: z.array(taskId).max(64).optional(),
   fresh: z.boolean().optional(),
@@ -139,6 +150,8 @@ export function readUpdates(step: string): Updates {
 }
 
 const finding = z.object({
+  id: findingId.optional(),
+  mechanism: text.optional(),
   // Missing or malformed routing hints still leave a useful manual finding.
   taskId: taskId.optional().catch(undefined),
   path: z.string().max(8000).optional().catch(undefined),
@@ -159,15 +172,32 @@ const gaps = z
     items.filter((item): item is z.infer<typeof finding> => !!item.gap),
   )
   .pipe(z.array(finding).min(1));
+export const designAdvice = z.object({
+  cause: text,
+  alternatives: text,
+  recommendation: text,
+  checks: text,
+});
+const resolutions = z
+  .array(
+    z.object({
+      id: findingId,
+      evidenceId: z.string().regex(/^E[1-9]\d*$/),
+      verification: text,
+    }),
+  )
+  .optional();
 export const verdict = z.discriminatedUnion("verdict", [
   z.object({
     verdict: z.literal("PASS"),
+    resolutions,
     question: z.null().optional(),
     findings: z.array(satisfied).min(1),
   }),
   z.object({
     verdict: z.literal("REWORK"),
     findings: gaps,
+    resolutions,
     question: z.null().optional(),
   }),
 ]);

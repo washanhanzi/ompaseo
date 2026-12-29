@@ -1,9 +1,11 @@
 import {
+  designAdvice,
   ask,
   readUpdates,
   reportOutcome,
   updatePrefix,
 } from "../shared/messages.ts";
+import { findingSummary, recordFindings, unresolved } from "./findings.ts";
 import { expandAssignments } from "./assignments.ts";
 import { coordinatorInstruction, wakeReason } from "./updates.ts";
 import { selectWorker, answerWorker, contextFull } from "./sessions.ts";
@@ -79,7 +81,7 @@ function index(g: Goal, additions: Evidence[], turn: Turn, attempt?: Attempt) {
   if (!additions.length) return;
   const goalRevision = turn.revision ?? 1;
   const key = (e: Evidence) =>
-    JSON.stringify([e.criterion, e.path, e.revision, e.check]);
+    JSON.stringify([e.criterion, e.path, e.revision, e.check, e.regression]);
   const entries = new Map(
     g.evidence
       .filter(
@@ -91,6 +93,13 @@ function index(g: Goal, additions: Evidence[], turn: Turn, attempt?: Attempt) {
   for (const item of additions) {
     const identity = key(item);
     let entry = entries.get(identity);
+    if (entry && item.regression) {
+      const finding = unresolved(g).find(
+        (f) => f.id === item.regression!.findingId,
+      );
+      if (finding && Number(entry.id.slice(1)) <= finding.evidenceFloor)
+        entry = undefined;
+    }
     if (!entry) {
       entry = {
         ...item,
@@ -181,7 +190,22 @@ function finishReview(
   view: Observation,
 ) {
   const review = g.reviews.find((r) => r.id === g.activeReview)!;
-  const parsed = verdict.safeParse(output);
+  if (review.design) {
+    const advice = designAdvice.safeParse(output).data;
+    if (advice) {
+      review.advice = advice;
+      g.designPending = false;
+      g.activeReview = undefined;
+      g.errors = 0;
+      g.status = "RUNNING";
+      g.pending.push(
+        "Independent design review. Replan from this analysis and address the open findings. " +
+          JSON.stringify(advice),
+      );
+      return;
+    }
+  }
+  const parsed = verdict.safeParse(review.design ? undefined : output);
   const result = parsed.data;
   g.activeReview = undefined;
   const covered = (pass: Extract<Verdict, { verdict: "PASS" }>) =>
@@ -192,9 +216,13 @@ function finishReview(
           (e) => e.criterion === c && (e.goalRevision ?? 1) === g.revision,
         ),
     );
-  if (!result || (result.verdict === "PASS" && !covered(result))) {
+  if (
+    !result ||
+    (result.verdict === "PASS" && !covered(result)) ||
+    !recordFindings(g, review, result)
+  ) {
     review.invalid =
-      "Missing or malformed verdict, or PASS lacks indexed criterion evidence";
+      "Missing or malformed verdict, or unverified criteria or finding resolutions";
     g.status = "WAITING";
     g.reason = review.invalid;
     g.quietSince = now;
@@ -216,6 +244,11 @@ function finishReview(
       g.status = "RUNNING";
       g.reason = "Independent review requested changes";
       g.correction = review.snapshot;
+      if (g.designPending) {
+        g.allowScopedRework = g.reviewWhenComplete = false;
+        g.ready = true;
+        return;
+      }
       // A plan authorizes at most one automatic correction. Another failed
       // review requires a new decision even if the worker changed its proof.
       const job = g.allowScopedRework && scopedCorrection(g, result);
@@ -316,6 +349,28 @@ function collect(g: Goal, t: Turn, view: Observation, now: number) {
       );
       return;
     }
+    const open = unresolved(g);
+    if (
+      data.criteria &&
+      open.some(
+        (f) =>
+          g.criteria.includes(f.latest.criterion) &&
+          !data.criteria!.includes(f.latest.criterion),
+      )
+    ) {
+      g.pending.push(
+        "Plan rejected. Preserve criteria with open findings. Submit regression evidence to dispute a finding.",
+      );
+      return;
+    }
+    if (
+      data.jobs.some((job) =>
+        job.findingIds?.some((id) => !open.some((f) => f.id === id)),
+      )
+    ) {
+      g.pending.push("Plan rejected. Use only open finding IDs.");
+      return;
+    }
     const expanded = expandAssignments(g, data);
     if ("error" in expanded) {
       g.pending.push(expanded.error);
@@ -404,6 +459,10 @@ function dispatchJob(g: Goal, job: Job, view: Observation) {
       evidence: prior.evidenceIds,
     };
   });
+  if (job.findingIds?.length)
+    job.correction = unresolved(g)
+      .filter((f) => job.findingIds!.includes(f.id))
+      .map((f) => f.latest);
   const next = queue(
     g,
     "worker",
@@ -421,6 +480,8 @@ function dispatchJob(g: Goal, job: Job, view: Observation) {
     agent: next.agent,
     status: "queued",
   };
+  for (const f of unresolved(g))
+    if (job.findingIds?.includes(f.id)) f.attempts.push(attempt.id);
   g.attempts.push(attempt);
   registerAttempt(g, attempt);
   return attempt;
@@ -724,7 +785,7 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
   if (typeof view.tree === "function")
     return [{ type: "readTree", read: view.tree }];
   const frozen = snapshot(g, view.tree);
-  if (g.correction) {
+  if (g.correction && !g.designPending) {
     const last = g.correction;
     g.correction = undefined;
     if (
@@ -757,8 +818,17 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
   }
   const { criteria, ...identity } = frozen;
   const owners = g.allowScopedRework ? reviewOwners(g) : undefined;
-  const turn = queue(g, "verifier", JSON.stringify({ ...identity, owners }));
-  g.reviews.push({ id: turn.id, snapshot: frozen });
+  const findings = findingSummary(g, frozen.evidence);
+  const turn = queue(
+    g,
+    "verifier",
+    JSON.stringify({ ...identity, owners, findings }),
+  );
+  g.reviews.push({
+    id: turn.id,
+    snapshot: frozen,
+    design: g.designPending || undefined,
+  });
   g.status = "VERIFYING";
   g.reason = "Independent review";
   return [{ type: "send", turn }];
@@ -845,6 +915,7 @@ export function reduce(
         cancelQuestions(g, "Goal revised");
         invalidate(g, "Goal revised");
         g.allowScopedRework = g.reviewWhenComplete = false;
+        g.designPending = false;
         g.revision++;
         g.amendments.push(event.text);
         g.pending.push("User " + event.type + ": " + event.text);

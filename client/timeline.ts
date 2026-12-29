@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  designAdvice,
   ask,
   answer,
   job,
@@ -254,7 +255,9 @@ export function readPrompt(original: string): Message | undefined {
   return {
     ...base,
     role: "verifier",
-    title: "Independent review",
+    title: original.includes("verifier, design review")
+      ? "Design review"
+      : "Independent review",
     body: context.request,
     details: [...changes, ...criteria(context.criteria)],
   };
@@ -361,6 +364,19 @@ export function readReply(
       ],
     };
   }
+  const advice = designAdvice.safeParse(data).data;
+  if (advice)
+    return {
+      role: "verifier",
+      original,
+      title: "Design review",
+      body: advice.recommendation,
+      details: [
+        { label: "Cause", text: advice.cause },
+        { label: "Alternatives", text: advice.alternatives },
+        { label: "Checks", text: advice.checks },
+      ],
+    };
   if (!("verdict" in data)) return;
   const review = verdict.safeParse(data).data;
   if (!review) return;
