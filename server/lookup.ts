@@ -67,3 +67,9 @@ export function lookup(g: Goal, { tool, id, offset = 0 }: Inspect): string {
     nextOffset: end < value.length ? end : undefined,
   });
 }
+
+export function recordLookup(g: Goal, input: Inspect) {
+  const counts = (g.lookups ??= {});
+  counts[input.tool] = (counts[input.tool] ?? 0) + 1;
+  return lookup(g, input);
+}

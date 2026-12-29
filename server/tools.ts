@@ -7,7 +7,6 @@ import { z } from "zod";
 import { ask, answer, type Ask, type Answer } from "../shared/messages.ts";
 import type { Engine } from "./engine.ts";
 import { agentTarget, type Goal } from "./model.ts";
-import { lookup } from "./lookup.ts";
 
 type Caller = Pick<PluginHookAgent, "id" | "cwd" | "workspaceId" | "metadata">;
 
@@ -67,14 +66,17 @@ export function goalTools(engine: Engine, goalId: string) {
         id: z.string().max(80).optional(),
         offset: z.number().int().nonnegative().optional(),
       }),
-      execute(input, { agent }) {
+      async execute(input, { agent }) {
         const g = engine.goals.get(goalId);
-        if (!g || managedTurn(g, agent)?.role !== "coordinator")
+        const turn = managedTurn(g, agent);
+        if (!g || turn?.role !== "coordinator")
           return {
             isError: true,
             text: "No active coordinator turn for this goal.",
           };
-        return { text: lookup(g, { tool, ...input }) };
+        return {
+          text: await engine.inspect(goalId, turn.id, { tool, ...input }),
+        };
       },
     }),
   );

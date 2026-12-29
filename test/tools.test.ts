@@ -32,6 +32,7 @@ test("detail pages reassemble without exposing another goal or a closed turn", a
   assert.deepEqual(JSON.parse(first.fragment + second.fragment), item);
   assert.ok((await read({ ...caller, id: "other" })).isError);
   assert.ok((await read({ ...caller, workspaceId: "other" })).isError);
+  assert.equal(goal().lookups?.get_evidence, 2);
   fake.finish({ ready: true });
   await tick();
   assert.ok((await read()).isError);

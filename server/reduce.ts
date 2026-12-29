@@ -1,10 +1,10 @@
 import { ask, readUpdates } from "../shared/messages.ts";
 import { expandAssignments } from "./assignments.ts";
-import { coordinatorInstruction } from "./updates.ts";
+import { coordinatorInstruction, wakeReason } from "./updates.ts";
 import { selectWorker, answerWorker, contextFull } from "./sessions.ts";
 import { scopedCorrection, reviewOwners } from "./review.ts";
 import { validateJobs, eligibleJobs, blockedJobs } from "./scheduler.ts";
-import { lookup } from "./lookup.ts";
+import { recordLookup } from "./lookup.ts";
 import {
   askQuestion,
   answerQuestion,
@@ -108,6 +108,7 @@ function queue(
   role: Turn["role"],
   instruction: string,
   worker?: string,
+  reason?: string,
 ): Turn {
   const hex = digest([g.id, g.turns.length]).slice(0, 32);
   const id = hex.replace(
@@ -126,6 +127,8 @@ function queue(
     agent: session ?? id,
     first: !session,
     rotated: rotate || undefined,
+    wakeReason:
+      role === "coordinator" ? (reason ?? "stalled_rework") : undefined,
     phase: "queued",
     host: agentTarget(g, role).host,
     instruction,
@@ -311,7 +314,7 @@ function collect(g: Goal, t: Turn, view: Observation, now: number) {
       g.pending.push(
         mixed
           ? "Plan rejected. Send inspect alone, then submit a plan after receiving the result."
-          : lookup(g, data.inspect),
+          : recordLookup(g, data.inspect),
       );
       return;
     }
@@ -681,11 +684,12 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
   if (!busy && g.pending.length && !batching) {
     g.status = "RUNNING";
     g.reason = "Resuming coordinator";
+    const reason = wakeReason(g);
     const instruction = coordinatorInstruction(g.pending.splice(0), g.revision);
     return [
       {
         type: "send",
-        turn: queue(g, "coordinator", instruction),
+        turn: queue(g, "coordinator", instruction, undefined, reason),
       },
     ];
   }

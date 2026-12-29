@@ -13,6 +13,8 @@ import { dirname, join } from "node:path";
 import { recordUsage } from "./usage.ts";
 import { reduce } from "./reduce.ts";
 import type { Goal, Observation, Turn, Control, Event } from "./model.ts";
+import { recordLookup } from "./lookup.ts";
+import type { Inspect } from "../shared/messages.ts";
 import { normalizeGoal } from "./model.ts";
 
 export interface Adapter {
@@ -107,6 +109,26 @@ export class Engine {
       if (!question) throw Error("Inactive question");
       this.save(state);
       return question;
+    });
+  }
+
+  inspect(id: string, turnId: string, input: Inspect) {
+    return this.serial(id, () => {
+      const g = this.goals.get(id);
+      const turn = g?.turns.find((t) => t.id === turnId);
+      if (
+        !g ||
+        !turn ||
+        turn.agent !== g.coordinator ||
+        turn.revision !== g.revision ||
+        !["queued", "sent"].includes(turn.phase) ||
+        ["BLOCKED", "PAUSED", "CANCELLED", "DONE"].includes(g.status)
+      )
+        throw Error("Inactive coordinator turn");
+      const next = { ...g, lookups: { ...g.lookups } };
+      const text = recordLookup(next, input);
+      this.save(next);
+      return text;
     });
   }
 

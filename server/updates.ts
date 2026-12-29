@@ -1,3 +1,4 @@
+import type { Goal } from "./model.ts";
 import type { Updates } from "../shared/messages.ts";
 
 // Keep mandatory updates verbatim. Summarize only explicit successes that
@@ -45,4 +46,32 @@ export function coordinatorInstruction(updates: Updates, revision: number) {
         : ""),
   );
   return JSON.stringify(result);
+}
+
+export function wakeReason(g: Goal) {
+  if (!g.turns.length) return "initial";
+  if (!g.coordinator) return "recovery";
+  const has = (prefix: string) =>
+    g.pending.some(
+      (item) => typeof item === "string" && item.startsWith(prefix),
+    );
+  if (has("User amend:") || has("User answer:")) return "user_update";
+  if (has("Worker question ")) return "worker_question";
+  if (has("User resumed") || has("Permission request")) return "resume";
+  if (has("Recheck ")) return "timed_check";
+  if (has("Address these specific gaps")) return "rework";
+  if (has("Plan rejected") || has("Correct the answer")) return "invalid_plan";
+  if (has("Prerequisites failed")) return "dependency_failure";
+  if (
+    g.pending.some(
+      (item) =>
+        typeof item !== "string" &&
+        item.outcome &&
+        item.outcome !== "completed",
+    )
+  )
+    return "worker_exception";
+  if (g.pending.some((item) => typeof item !== "string"))
+    return "worker_reports";
+  return "follow_up";
 }
