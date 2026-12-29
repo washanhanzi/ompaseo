@@ -19,6 +19,8 @@ Choose where the goal should run.
 
 Look for **🎯 Coordinator**, **🎯 Worker 1** and **🎯 Verifier 1** in the agent tabs. Each title ends with the first eight characters of the goal ID. Workers and verifiers are numbered within each goal. On hosts running the plugin, managed agents also show a **Goal inbox** pill above the composer. It displays the role even after a rename. Press it to open the inbox. Ordinary agents in the same workspace stay unmarked.
 
+In managed agent chats, Goal inbox summarizes prompts, plans, worker reports and verdicts. Select a heading to expand the details, then **Show original** to read the exact prompt or JSON reply. This works for saved conversations too. The daemon still receives the original messages.
+
 The coordinator plans work, the daemon launches workers and collects their reports, and a fresh verifier inspects the result. Only a validated PASS can close a goal. Expand a goal under **Active goals** or **History** to see activity, the verdict and evidence. Answer a blocker in the goal or resolve a pending provider permission in the named agent. Use **Amend** to change a goal. Direct edits to the files in the home do not change goal state.
 
 **Pause** prevents new starts. An already running turn may finish. **Resume** replenishes the turn budget and reconciles before dispatching. **Cancel** is terminal and requests cancellation of outstanding owned turns. Failed stop requests remain on disk for retry.

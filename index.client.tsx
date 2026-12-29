@@ -11,6 +11,7 @@ import { useState } from "react";
 import { View, Text, ScrollView } from "react-native";
 import { Composer } from "./client/composer.tsx";
 import { GoalRow, resolved } from "./client/goal.tsx";
+import { registerTimeline } from "./client/goal-message.tsx";
 import { row } from "./client/controls.tsx";
 import { inbox, type Board } from "./shared/inbox.ts";
 import { roleLabels } from "./shared/roles.ts";
@@ -141,6 +142,7 @@ function Screen({
 }
 
 export default function contribute(client: PluginClientContext) {
+  registerTimeline(client);
   client.addScreen({ id: "goals", title: "Goal inbox", Component: Screen });
   client.addSidebarHeaderItem({
     id: "goals",
