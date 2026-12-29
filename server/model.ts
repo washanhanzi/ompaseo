@@ -1,3 +1,5 @@
+import type { Repository } from "./repositories.ts";
+import type { Changes } from "../shared/messages.ts";
 import type { PaseoAgent } from "@getpaseo/client";
 import { z } from "zod";
 import {
@@ -138,6 +140,7 @@ export type Receipt = {
   lastUsage?: PaseoAgent["lastUsage"];
 };
 export type Turn = {
+  changes?: Changes;
   id: string;
   attemptId?: string;
   agent: string;
@@ -164,6 +167,8 @@ export type Goal = {
   config: Settings;
   agents?: AgentSelections;
   target: Target;
+  repositories?: Repository[];
+  cancellation?: string[];
   // Older goals ran their coordinator separately, even with a target workspace ID.
   workspaceSource?:
     { kind: "directory"; path: string } | { kind: "worktree"; cwd: string };
@@ -403,7 +408,7 @@ export type Event =
   | { type: "reply"; turnId: string; input: Answer }
   | { type: "observe"; now: number; view: Observation }
   | { type: "stop"; agent: string }
-  | { type: "workspace"; id: string; cwd: string }
+  | { type: "workspace"; id: string; cwd: string; repositories?: Repository[] }
   | { type: "ack"; id: string; workspaceId?: string };
 export type Effect =
   | { type: "readTree"; read: () => Promise<string> }

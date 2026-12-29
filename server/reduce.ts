@@ -312,6 +312,7 @@ function collect(g: Goal, t: Turn, view: Observation, now: number) {
       return;
     }
     const data = report.safeParse(output).data;
+    t.changes = data?.changes;
     attempt.checkResults = data?.checks;
     attempt.concerns = data?.concerns;
     attempt.outcome = data ? reportOutcome(data) : "failed";
@@ -363,6 +364,7 @@ function collect(g: Goal, t: Turn, view: Observation, now: number) {
         );
       return; // A quiet or failed planning turn still gets an independent review.
     }
+    t.changes = data.changes;
     if (data.inspect) {
       const mixed =
         data.replacePending ||
@@ -910,6 +912,7 @@ export function reduce(
           effects = reconcile(g, event.view, event.now);
         break;
       case "workspace":
+        if (event.repositories) g.repositories = event.repositories;
         g.target.workspaceId = event.id;
         g.target.cwd = event.cwd;
         break;

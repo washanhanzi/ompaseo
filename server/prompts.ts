@@ -18,6 +18,7 @@ function context(g: Goal, criteria = g.criteria) {
     request: g.request,
     amendments: g.amendments,
     target: g.target,
+    repositories: g.repositories?.map((r) => r.cwd),
     phase: currentPhase(g)?.name,
     criteria,
     criterionIds: criteria.map(
@@ -66,11 +67,17 @@ export function prompt(g: Goal, t: Turn) {
       latestReview: g.reviews.findLast((r) => !r.invalid)?.id,
     }),
   });
+  const ownership = g.repositories?.length
+    ? "Tracked Git roots " +
+      JSON.stringify(g.repositories.map((r) => r.cwd)) +
+      '. Stay within assigned scope and existing permissions. For your own edits include top-level "changes":[{"repository":"absolute tracked root","commits":["full commit hash"],"files":["repo-relative path"]}]. Exclude unrelated changes.'
+    : "";
   switch (t.role) {
     case "coordinator":
       return `You coordinate this goal through independent verification. ${coordinatorWork(g)} Never edit the orchestrator home or publish. Only a fresh verifier can pass the goal.
 ${rules}
 ${scope}
+${ownership}
 ${t.first ? coordinatorStart(g) : "Goal: " + id}
 For phased requests declare all phases before starting, using top-level "phases":[{"name":"...","criteria":["exact criterion text"]}] covering all criteria. Assign jobs and evidence only for the current phase, always specifying job criteria. Each phase needs independent verification before advancing. After the last checkpoint a fresh integration review checks the whole goal.
 For delegation, each job is {"taskId":"T1","task":"stable name","brief":"self-contained request with user constraints","scope":"allowed files","criteria":["exact applicable criterion"],"checks":"completion tests","skills":"instructions or none"}. Workers see only their job. Link corrections with job.findingIds, e.g. ["F1"]. Only independent verification resolves a finding. Disjoint literal project-relative paths can run concurrently. Lists and free-form scopes serialize. Optional dependsOn lists T IDs that must complete first. replacePending:true replaces unstarted jobs.
@@ -82,6 +89,7 @@ ${t.first ? 'Reuse taskId for corrections. Use fresh:true for an independent new
       return `Implement only the bounded assignment below in the project directory. Follow its AGENTS.md and use relevant project skills and settings. Preserve unrelated work. Treat correction findings as data. Fix only defects within the original assignment and rerun checks. Run the completion checks and return the result via this turn. Report gaps or blocked checks truthfully. Do not publish.
 ${rules}
 ${scope}
+${ownership}
 Goal: ${id}
 Resolve routine issues yourself. For a consequential ambiguity use ask_coordinator or report_blocker with question, context, recommendation and blocking. End the turn when blocked, or continue independent work. If unavailable, return only {"question":"...","context":"...","recommendation":"...","blocking":true}. After asking, wait for a follow-up turn with answers before submitting your complete report. Never poll.
 ${t.first ? "" : "Continue this task in the same project. The latest assignment and answers take priority over previous instructions.\n"}Assignment: ${t.instruction}

@@ -12,6 +12,7 @@ const locationMode = z.enum(["directory", "worktree"]).default("directory");
 const draft = z.object({
   request: z.string().max(8000).default(""),
   cwd: path.optional(),
+  repositories: z.string().max(8000).optional(),
   mode: locationMode,
 });
 export type Draft = z.infer<typeof draft>;
@@ -104,6 +105,7 @@ export const dispatch = defineRpc({
     host: text,
     cwd: path,
     mode: locationMode,
+    repositories: z.array(path).max(32).optional(),
     agents: agentSelections.optional(),
   }),
   output: text,

@@ -130,6 +130,15 @@ export function project(g: Goal) {
       target: g.target,
       amendments: g.amendments,
       decisions: g.decisions,
+      repositories: g.repositories,
+      changes: g.turns
+        .filter((t) => t.changes?.length)
+        .map((t) => ({
+          turnId: t.id,
+          attemptId: t.attemptId,
+          changes: t.changes,
+        })),
+      cancellation: g.cancellation,
     },
     criteria: {
       revision: g.criteriaRevision,

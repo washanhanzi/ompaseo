@@ -107,7 +107,7 @@ function DraftComposer({
     : board.homes[0];
   const name = profile?.name ?? "";
   const {
-    draft: { cwd, mode, request },
+    draft: { cwd, mode, request, repositories = "" },
     edit,
   } = draftFor(values, name);
   function change(next: GoalDrafts, typing = false) {
@@ -128,6 +128,13 @@ function DraftComposer({
         host,
         cwd,
         mode,
+        repositories:
+          host === "local" && mode === "directory"
+            ? repositories
+                .split("\n")
+                .map((s) => s.trim())
+                .filter(Boolean)
+            : undefined,
         agents: settings.agents,
       });
       change(edit({ request: "" }));
@@ -215,6 +222,30 @@ function DraftComposer({
           placeholderTextColor={c.foregroundMuted}
           placeholder="What should the team accomplish?"
         />
+        {cwd && host === "local" && mode === "directory" && (
+          <TextInput
+            multiline
+            editable={!saving}
+            value={repositories}
+            maxLength={8000}
+            accessibilityLabel="Additional Git repositories"
+            placeholder="Additional Git roots, one absolute path per line (optional)"
+            placeholderTextColor={c.foregroundMuted}
+            style={{
+              padding: 6,
+              color: c.foreground,
+              fontSize: 14,
+              lineHeight: 20,
+              maxHeight: 110,
+              borderColor: c.border,
+              borderWidth: 1,
+              borderRadius: 8,
+            }}
+            onChangeText={(repositories) =>
+              change(edit({ repositories }), true)
+            }
+          />
+        )}
         <AgentSettings
           settings={settings}
           c={c}
@@ -366,7 +397,12 @@ function DraftComposer({
           c={c}
           compact={compact}
           onSelect={(choice) => {
-            change(edit({ cwd: choice }));
+            change(
+              edit({
+                cwd: choice,
+                repositories: choice === cwd ? repositories : "",
+              }),
+            );
             showPicker(false);
           }}
           close={() => showPicker(false)}

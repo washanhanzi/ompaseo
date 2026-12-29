@@ -25,7 +25,8 @@ import {
   type Settings,
 } from "./model.ts";
 import { daemonHome, targetFor } from "./home.ts";
-import { descendants, treeDigest } from "./tree.ts";
+import { baseline, checkoutDigest } from "./repositories.ts";
+import { descendants } from "./tree.ts";
 import { prompt } from "./prompts.ts";
 
 function agentTitle(g: Goal, t: Turn) {
@@ -269,7 +270,11 @@ export class Paseo implements Adapter {
       targetFor({ host: g.target.host, cwd }, this.configs).cwd !== cwd
     )
       throw Error("Paseo returned an unexpected workspace for this goal.");
-    return { id: workspace.id, cwd };
+    const repositories =
+      g.target.host === "local" && !g.repositories
+        ? await baseline(cwd)
+        : undefined;
+    return { id: workspace.id, cwd, repositories };
   }
 
   async observe(g: Goal): Promise<Observation> {
@@ -394,7 +399,7 @@ export class Paseo implements Adapter {
       )
         view.tree =
           g.target.host === "local"
-            ? () => treeDigest(g.target.cwd)
+            ? () => checkoutDigest(g)
             : "remote:" + g.target.host;
       return view;
     } catch (error) {

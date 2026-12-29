@@ -13,7 +13,8 @@ import {
   type Board,
 } from "./shared/inbox.ts";
 import { Engine, Store } from "./server/engine.ts";
-import { homes, project, root } from "./server/home.ts";
+import { baseline } from "./server/repositories.ts";
+import { homes, project, root, targetFor } from "./server/home.ts";
 import { browse, selectedTarget } from "./server/directories.ts";
 import { activeGoals, historyPage, evidencePage } from "./server/inbox.ts";
 import { newGoal } from "./server/model.ts";
@@ -77,7 +78,9 @@ export default function contribute(server: PluginServerContext) {
       !g ||
       g.status === "DONE" ||
       g.status === "PAUSED" ||
-      (g.status === "CANCELLED" && !g.stops.length)
+      (g.status === "CANCELLED" &&
+        !g.stops.length &&
+        (!g.repositories || g.cancellation))
     )
       return;
     // Keep the earliest deadline even when a host streams continuous changes.
@@ -189,6 +192,17 @@ export default function contribute(server: PluginServerContext) {
       input.mode,
       input.agents,
     );
+    if (
+      input.repositories?.length &&
+      (target.host !== "local" || input.mode !== "directory")
+    )
+      throw Error("Additional Git roots require an existing local directory.");
+    if (target.host === "local" && input.mode === "directory") {
+      const others = input.repositories?.map(
+        (cwd) => targetFor({ host: "local", cwd }, configs).cwd,
+      );
+      g.repositories = await baseline(target.cwd, others);
+    }
     g.agents = await adapter.resolveAgents(g);
     engine.add(g);
     schedule(g.id);

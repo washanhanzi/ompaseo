@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
+import { cancellationReport, type Repository } from "./repositories.ts";
 import { recordUsage } from "./usage.ts";
 import { reduce } from "./reduce.ts";
 import type { Goal, Observation, Turn, Control, Event } from "./model.ts";
@@ -18,7 +19,9 @@ import type { Inspect } from "../shared/messages.ts";
 import { normalizeGoal } from "./model.ts";
 
 export interface Adapter {
-  createWorkspace(goal: Goal): Promise<{ id: string; cwd: string }>;
+  createWorkspace(
+    goal: Goal,
+  ): Promise<{ id: string; cwd: string; repositories?: Repository[] }>;
   observe(goal: Goal): Promise<Observation>;
   send(goal: Goal, turn: Turn): Promise<string | undefined>;
   stop(host: string, agent: string): Promise<void>;
@@ -208,6 +211,14 @@ export class Engine {
         const workspaceId = await this.adapter.send(goal, effect.turn);
         apply({ type: "ack", id: effect.turn.id, workspaceId });
       }
+    }
+    if (
+      goal.status === "CANCELLED" &&
+      goal.repositories &&
+      !goal.cancellation &&
+      !goal.stops.length
+    ) {
+      this.save({ ...goal, cancellation: await cancellationReport(goal) });
     }
   }
 }

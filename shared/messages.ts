@@ -55,7 +55,21 @@ export const answer = z.object({
 });
 export type Ask = z.infer<typeof ask>;
 export type Answer = z.infer<typeof answer>;
+const changes = z
+  .array(
+    z.object({
+      repository: text,
+      commits: z
+        .array(z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/))
+        .default([]),
+      files: z.array(text).default([]),
+    }),
+  )
+  .optional()
+  .catch(undefined);
+export type Changes = z.infer<typeof changes>;
 export const plan = z.object({
+  changes,
   phases: z
     .array(z.object({ name: text, criteria: z.array(text).min(1) }))
     .min(1)
@@ -92,6 +106,7 @@ const checkResults = z.object({
 });
 export type CheckResults = z.infer<typeof checkResults>;
 export const report = z.object({
+  changes,
   // Old sessions did not distinguish a valid response from success.
   outcome: outcome.optional(),
   summary: text,

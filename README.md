@@ -15,6 +15,8 @@ Choose where the goal should run.
 - **Existing folder** uses the selected directory directly. Two goals in the same folder share files, including uncommitted changes.
 - **New worktree** asks Paseo to create a separate Git checkout from the selected repository. Paseo chooses the base and branch using its defaults. Commit any project instructions or skills that the new checkout needs.
 
+For an existing local directory, enter any additional Git checkout roots as absolute paths, one per line. The daemon resolves these paths at dispatch. Include only repositories intended for this goal. Tracking leaves provider permissions unchanged. Additional roots are unavailable for remote and worktree goals.
+
 **Dispatch goal** creates a new standard Paseo workspace on the selected host. The workspace title comes from the goal. The coordinator, workers and verifier run together there, with access to the checkout's `AGENTS.md`, skills and settings. Provider trust rules and the selected access settings still apply. Use **Open workspace** on the goal or find it in the Paseo sidebar. You can close the app after dispatch. Keep the Linux daemon running.
 
 Look for **🎯 Coordinator**, **🎯 Worker 1** and **🎯 Verifier 1** in the agent tabs. Each title ends with the first eight characters of the goal ID. Workers and verifiers are numbered within each goal. On hosts running the plugin, managed agents also show a **Goal inbox** pill above the composer. It displays the role even after a rename. Press it to open the inbox. Ordinary agents in the same workspace stay unmarked.
@@ -58,6 +60,12 @@ The plugin creates `$PASEO_HOME/ompaseo/homes.json` on first load. The default d
 ```
 
 The orchestrator home holds the goal records. Local coordinators also receive the home path to read its `AGENTS.md`, `skills/` and `references/`. Remote coordinators use the project on the selected host. The plugin does not copy the home to that host. The daemon mirrors the brief, criteria and evidence index into `goals/<id>/{brief,criteria,evidence}.json`. Keep homes separate from targets. The plugin rejects local directory overlap after resolving symlinks. The authoritative records live in `$PASEO_HOME/ompaseo/state/<id>.json`. Back them up as private data. They contain prompts, decisions, worker reports, evidence and verdicts. The plugin does not prune history automatically.
+
+### Git tracking and cancellation
+
+For local Git checkout roots, the daemon records the starting HEAD and dirty paths before work starts. Review fingerprints include all declared roots, their Git index entries and HEADs. Coordinator and worker reports can include `changes` entries with a repository, full commit IDs and relative files. The daemon saves these claims with the reporting turn and attempt. The home’s `brief.json` contains the baselines, reported changes and cancellation report.
+
+Cancellation compares reachable commits and working-tree status after stop requests have succeeded. It lists interrupted assignments, pre-existing files, reported commits and unattributed work. Attribution is based on agent reports and may be incomplete, especially for interrupted work, history rewrites or simultaneous edits. It never resets files or changes the index. Old goals without baselines and remote goals do not have this Git comparison.
 
 ## Usage history
 
