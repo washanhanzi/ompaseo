@@ -16,7 +16,7 @@ const turn: Turn = {
   role: "coordinator",
   host: "local",
   first: true,
-  instruction: goal.pending[0],
+  instruction: "Plan and begin this goal.",
   revision: 1,
   phase: "sent",
 };
@@ -74,6 +74,10 @@ test("only recognizable replies replace chat and invalid final JSON stays visibl
   const partial = '{\n  "criteria": ["first"';
   assert.equal(readReply(partial, "streaming")?.role, "coordinator");
   assert.equal(readReply(partial, "complete"), undefined);
+  assert.equal(
+    readReply('{"decision":"Review', "streaming")?.role,
+    "coordinator",
+  );
   const result = readReply(
     partial + '],"decision":"Review it","jobs":[],"ready":true,"evidence":[]}',
     "complete",

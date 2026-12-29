@@ -5,40 +5,57 @@ const rules =
 const evidence =
   'Each evidence entry is {"criterion":"exact criterion text","path":"project-relative artifact","revision":"commit or content identity","check":"command and observed result"}. Use stable values, no timestamps.';
 
-export function prompt(g: Goal, t: Turn) {
-  const context = JSON.stringify({
+function context(g: Goal, criteria = g.criteria) {
+  return JSON.stringify({
     goalId: g.id,
     request: g.request,
     amendments: g.amendments,
     target: g.target,
-    criteria: g.criteria,
+    criteria,
   });
+}
+
+function coordinatorStart(g: Goal) {
+  const guidance = !g.workspaceSource
+    ? "Read AGENTS.md and relevant skills and references in your home."
+    : "Follow project AGENTS.md and use relevant project skills and settings." +
+      (g.target.host === "local"
+        ? ` Also read AGENTS.md and relevant skills and references in the orchestrator home at ${JSON.stringify(g.config.home)}. If earlier context is missing, consult only the needed records in goals/${g.id}/ there.`
+        : "");
+  const initial = g.criteria.length === 1 && g.criteria[0] === g.request;
+  const recovery = g.turns.length
+    ? "\nSaved state: " +
+      JSON.stringify({
+        decisions: g.decisions,
+        attempts: g.attempts,
+        evidence: g.evidence,
+        review: g.reviews.findLast((r) => r.verdict && !r.invalid)?.verdict,
+        wake: g.wake,
+      })
+    : "";
+  return `${guidance} Preserve the original request. Separate assumptions from requirements and derive observable criteria. Parallelize disjoint scopes only. Review reports, integrate results through jobs, and request review when ready. If an external dependency requires a user decision, index the facts as evidence for verification. Check fresh evidence against each review gap.
+Goal: ${context(g, initial ? [] : g.criteria)}${recovery}`;
+}
+
+export function prompt(g: Goal, t: Turn) {
+  const id = JSON.stringify({ goalId: g.id });
   switch (t.role) {
-    case "coordinator": {
-      const guidance = !g.workspaceSource
-        ? "Read AGENTS.md and relevant skills and references in your home."
-        : "Follow project AGENTS.md and use relevant project skills and settings." +
-          (g.target.host === "local"
-            ? ` Also read AGENTS.md and relevant skills and references in the orchestrator home at ${JSON.stringify(g.config.home)}.`
-            : "");
-      return `You coordinate this goal through independent verification. ${guidance} Preserve the original request. Separate assumptions from requirements and derive observable criteria. Delegate implementation exclusively through jobs in your JSON. Never edit projects or home. You cannot close the goal. Parallelize disjoint scopes only. Include relevant skill instructions inline for workers on other machines. Review reports, integrate results through jobs, and request review when ready. For an external dependency needing a user decision submit the facts for verification. Check fresh evidence against each review gap.
+    case "coordinator":
+      return `You coordinate this goal through independent verification. Delegate implementation exclusively through jobs in your JSON. Never edit projects or home. You cannot close the goal.
 ${rules}
-Goal: ${context}
-Saved decisions, worker IDs, reports and evidence: ${JSON.stringify({ decisions: g.decisions, attempts: g.attempts, evidence: g.evidence })}
+${t.first ? coordinatorStart(g) : "Goal: " + id}
 Next step: ${t.instruction}
-Output {"criteria":["..."],"decision":"reason for plan","jobs":[{"task":"stable task name","brief":"self-contained implementation request","scope":"allowed files","checks":"specific completion tests","skills":"instructions or none"}],"evidence":[],"ready":false}. Only list NEW jobs. Use [] for none. Return ready:true for independent review with no jobs. Only when an external check or retry is live, add "wake":{"reason":"what to check","seconds":60}. Workers wake you automatically. ${evidence}`;
-    }
+Output {"criteria":["..."],"decision":"reason for plan","jobs":[{"task":"stable task name","brief":"self-contained implementation request","scope":"allowed files","criteria":["exact applicable criterion"],"checks":"specific completion tests","skills":"instructions or none"}],"evidence":[],"ready":false}. Omit top-level criteria unless defining or replacing them. Workers receive only their job. Include applicable user constraints, decisions and skill instructions inline and copy only the relevant criteria verbatim into each job. List only NEW jobs and new evidence. Worker evidence is already indexed. Return ready:true with no jobs for independent review. Only for a live external check or retry add "wake":{"reason":"what to check","seconds":60}. Workers wake you when the group finishes. ${evidence}`;
     case "worker":
-      return `Implement only the bounded assignment below in the project directory. Follow its AGENTS.md and use relevant project skills and settings. Preserve unrelated work. Run the completion checks and return the result to coordinator ${g.coordinator} via this turn, attempt ${t.id}. Report gaps or blocked checks truthfully. Do not publish.
+      return `Implement only the bounded assignment below in the project directory. Follow its AGENTS.md and use relevant project skills and settings. Preserve unrelated work. Run the completion checks and return the result via this turn. Report gaps or blocked checks truthfully. Do not publish.
 ${rules}
-Goal: ${context}
+Goal: ${id}
 Assignment: ${t.instruction}
-Output {"summary":"what changed or what is blocked","evidence":[]}. ${evidence}`;
+Output {"summary":"what changed or what is blocked","evidence":[]}. Use the assigned criteria verbatim. If none are supplied, identify the check you performed. ${evidence}`;
     case "verifier":
-      return `You are a fresh independent verifier, review ${t.id}. Compare the original goal and amendments to the criteria, flag omissions, and treat summaries as claims. Inspect actual artifacts and diffs at the recorded revision in the project directory. Follow its AGENTS.md and use relevant project skills and settings. Perform permitted independent read-only checks. Never edit, fix, delegate or invent requirements. PASS requires concrete indexed evidence for every criterion. Missing evidence is REWORK. NEEDS_USER requires a verified external dependency the team cannot resolve. ${rules}
-Goal: ${context}
+      return `You are a fresh independent verifier, review ${t.id}. Compare the original goal and amendments to the criteria, flag omissions, and treat evidence as claims. Inspect actual artifacts and diffs at the recorded revision in the project directory. Follow its AGENTS.md and use relevant project skills and settings. Perform permitted independent read-only checks. Never edit, fix, delegate or invent requirements. PASS requires concrete indexed evidence for every criterion. Missing evidence is REWORK. NEEDS_USER requires a verified external dependency the team cannot resolve. ${rules}
+Goal: ${context(g)}
 Frozen snapshot: ${t.instruction}
-Claims: ${JSON.stringify({ decisions: g.decisions, reports: g.attempts.map((a) => a.result) })}
 Return {"verdict":"PASS","findings":[{"criterion":"exact criterion text","evidence":"artifact and observed result"}],"question":null} with one entry per criterion, or {"verdict":"REWORK","findings":[{"criterion":"...","evidence":"what you inspected","gap":"specific defect","next_action":"concrete correction"}],"question":null}. For REWORK include only unresolved findings with nonempty gap and next_action. For NEEDS_USER use the REWORK format with verdict NEEDS_USER, one concrete question string and additional top-level strings dependency and why_blocked.`;
   }
 }

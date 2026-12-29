@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readPrompt } from "../client/timeline.ts";
 import { usageReport } from "../server/usage.ts";
 import { Engine, Store, type Adapter } from "../server/engine.ts";
 import {
@@ -159,6 +160,84 @@ test("quiet coordinator gets rework, reuses session, fixes gap and passes a fres
   assert.equal(goal().reviews[0].snapshot.evidence.length, 0);
 });
 
+test("workers receive only their assignment and the verifier gets current evidence without plan history", async (t) => {
+  const { fake, tick, goal } = setup(t);
+  goal().request = "Build both features";
+  await tick({ type: "amend", text: "Sign the release" });
+  fake.finish({
+    criteria: ["greeting", "signed release"],
+    decision: "internal planning note",
+    jobs: [{ ...task, criteria: ["greeting"] }],
+    evidence: [
+      { ...proof, criterion: "old criterion", check: "obsolete check" },
+    ],
+  });
+  await tick();
+  const worker = fake.sent[1].message!;
+  assert.doesNotMatch(
+    worker,
+    /Build both|Sign the release|signed release|planning note|obsolete check/,
+  );
+  assert.ok(readPrompt(worker)?.details.some((d) => d.text === "greeting"));
+  fake.finish({ summary: "worker summary", evidence: [proof] });
+  await tick();
+  const update = fake.sent[2].message!;
+  assert.doesNotMatch(
+    update,
+    /Build both|Sign the release|signed release|planning note|obsolete check|add greeting/,
+  );
+  assert.equal(readPrompt(update)?.body, "worker summary");
+  assert.match(update, /cat hello.txt/);
+  fake.finish({ ready: true });
+  await tick();
+  const review = fake.sent[3].message!;
+  assert.match(review, /Build both features/);
+  assert.match(review, /Sign the release/);
+  assert.match(review, /signed release/);
+  assert.match(review, /cat hello.txt/);
+  assert.doesNotMatch(review, /planning note|worker summary|obsolete check/);
+  assert.equal(goal().evidence.length, 2);
+});
+
+test("parallel reports survive restart and wake the coordinator once without replaying old results", async (t) => {
+  const { tick, fake, restart } = setup(t);
+  await tick();
+  fake.finish({ jobs: [task, { ...task, task: "inspect" }] });
+  await tick();
+  fake.finish({ summary: "first finished", evidence: [proof] }, fake.sent[1]);
+  await tick();
+  restart();
+  await tick();
+  assert.equal(fake.sent.length, 3);
+  fake.finish({ summary: "second finished", evidence: [] }, fake.sent[2]);
+  await tick();
+  const batch = readPrompt(fake.sent[3].message!)!;
+  assert.match(batch.body, /first finished/);
+  assert.match(batch.body, /second finished/);
+  assert.ok(batch.details.some((d) => d.text.includes(proof.check)));
+  fake.finish({ jobs: [task] });
+  await tick();
+  fake.finish({ summary: "next round", evidence: [] });
+  await tick();
+  const latest = fake.sent.at(-1)!.message!;
+  assert.match(latest, /next round/);
+  assert.doesNotMatch(latest, /first finished|second finished|cat hello.txt/);
+});
+
+test("an amendment reaches the coordinator with buffered reports while another worker is busy", async (t) => {
+  const { tick, fake } = setup(t);
+  await tick();
+  fake.finish({ jobs: [task, { ...task, task: "inspect" }] });
+  await tick();
+  fake.finish({ summary: "already done", evidence: [proof] }, fake.sent[1]);
+  await tick();
+  await tick({ type: "amend", text: "Change the target" });
+  const latest = fake.sent.at(-1)!;
+  assert.equal(latest.role, "coordinator");
+  assert.match(latest.message!, /Change the target/);
+  assert.match(latest.message!, /already done/);
+});
+
 test("lost worker receipt, offline restart and concurrent callbacks never dispatch a duplicate", async (t) => {
   const { fake, tick, restart, goal, settle } = setup(t);
   await tick();
@@ -256,16 +335,25 @@ test("invalid or unevidenced PASS retries, concrete blocker waits for an answer"
   assert.equal(goal().status, "BLOCKED");
   await tick({ type: "answer", text: "Use staging" });
   assert.match(fake.sent.at(-1)!.instruction, /Use staging/);
+  assert.match(fake.sent.at(-1)!.instruction, /Which account/);
 });
 
 test("a lost coordinator is reconstructed with live worker references", async (t) => {
   const { fake, tick, goal } = setup(t);
   await tick();
-  fake.finish({ jobs: [task] });
+  fake.finish({
+    jobs: [task],
+    decision: "reuse existing file",
+    evidence: [proof],
+  });
   await tick();
   delete fake.view.agents[fake.sent[0].agent];
   await tick();
   assert.notEqual(goal().coordinator, fake.sent[0].agent);
+  const recovered = fake.sent.at(-1)!.message!;
+  assert.match(recovered, /reuse existing file/);
+  assert.match(recovered, /cat hello.txt/);
+  assert.ok(recovered.includes(fake.sent[1].agent));
   assert.equal(goal().attempts[0].agent, fake.sent[1].agent);
   assert.equal(fake.sent.at(-1)!.role, "coordinator");
 });
@@ -342,6 +430,26 @@ test("a crash after a coordinator wake is recovered using its message ID", async
     fake.sent.map((t) => t.role),
     ["coordinator", "worker", "coordinator", "verifier"],
   );
+});
+
+test("an amendment preserves a saved but unsent worker update across restart", async (t) => {
+  const { tick, fake, restart } = setup(t);
+  await tick();
+  fake.finish({ jobs: [task] });
+  await tick();
+  fake.finish({ summary: "built once", evidence: [proof] });
+  const send = fake.send;
+  fake.send = async () => {
+    throw Error("offline before delivery");
+  };
+  await assert.rejects(tick(), /offline before delivery/);
+  restart();
+  fake.send = send;
+  await tick({ type: "amend", text: "Also verify the newline" });
+  const update = readPrompt(fake.sent.at(-1)!.message!)!;
+  assert.match(update.body, /built once/);
+  assert.match(update.body, /verify the newline/);
+  assert.ok(update.details.some((d) => d.text.includes(proof.check)));
 });
 
 test("an amendment supersedes an in-flight plan before it can launch obsolete jobs", async (t) => {

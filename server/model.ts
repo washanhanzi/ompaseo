@@ -9,6 +9,7 @@ import {
   text,
   type Evidence,
   type Job,
+  type Updates,
   type Verdict,
 } from "../shared/messages.ts";
 
@@ -53,7 +54,6 @@ export type Attempt = Job & {
   status:
     "queued" | "running" | "reported" | "failed" | "cancelled" | "unknown";
   result?: string;
-  delivered?: boolean;
 };
 export type Snapshot = {
   key: string;
@@ -135,7 +135,7 @@ export type Goal = {
   wake?: { reason: string; at: number };
   quietSince?: number;
   ready?: boolean;
-  pending: string[];
+  pending: Updates;
   reason: string;
   active: string[];
   permission?: boolean;

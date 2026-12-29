@@ -1,3 +1,4 @@
+import { readUpdates } from "../shared/messages.ts";
 import { prompt } from "./prompts.ts";
 import { createHash } from "node:crypto";
 import {
@@ -165,7 +166,14 @@ function collect(
     const data = report.safeParse(output).data;
     attempt.status = data ? "reported" : "failed";
     attempt.result = data?.summary ?? "Worker stopped without a valid report";
+    const before = g.evidence.length;
     index(g, data?.evidence ?? []);
+    g.pending.push({
+      task: attempt.task,
+      status: attempt.status,
+      summary: attempt.result,
+      evidence: g.evidence.slice(before),
+    });
   } else if (t.role === "coordinator") {
     if (t.revision && t.revision !== g.revision) return;
     const data = plan.safeParse(output).data;
@@ -238,6 +246,9 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
       t.phase = "void";
       const job = g.attempts.find((a) => a.id === t.id);
       if (job) job.status = "cancelled";
+      // An unsent update may also contain earlier amendments or worker results.
+      if (t.role === "coordinator" && !t.first)
+        g.pending.unshift(...readUpdates(t.instruction));
       continue;
     }
     collect(g, t, record, now);
@@ -256,12 +267,6 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
     g.pending.push(
       "Reconstruct the coordinator session from saved goal records.",
     );
-  }
-  for (const a of g.attempts) {
-    if (a.result && !a.delivered) {
-      g.pending.push(a.task + " (" + a.status + "): " + a.result);
-      a.delivered = true;
-    }
   }
   if (g.wake && g.wake.at <= now) {
     g.pending.push("Recheck " + g.wake.reason);
@@ -299,13 +304,25 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
       .filter((t) => !view.agents[t.agent]?.busy)
       .map((turn) => ({ type: "send", turn }));
   }
-  if (!busy && g.pending.length) {
+  // Batch ordinary reports. Controls, failed workers and timed checks can
+  // require a decision while other workers are still running.
+  const batching =
+    sent.some((t) => t.role === "worker") &&
+    g.pending.every(
+      (item) => typeof item !== "string" && item.status === "reported",
+    );
+  if (!busy && g.pending.length && !batching) {
     g.status = "RUNNING";
     g.reason = "Resuming coordinator";
+    const pending = g.pending.splice(0);
+    const instruction =
+      pending.length === 1 && typeof pending[0] === "string"
+        ? pending[0]
+        : JSON.stringify(pending);
     return [
       {
         type: "send",
-        turn: queue(g, "coordinator", g.pending.splice(0).join("\n")),
+        turn: queue(g, "coordinator", instruction),
       },
     ];
   }
@@ -352,7 +369,15 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
       }
     } else g.stalls = 0;
   }
-  const turn = queue(g, "verifier", JSON.stringify(frozen));
+  const { criteria, evidence, ...identity } = frozen;
+  const turn = queue(
+    g,
+    "verifier",
+    JSON.stringify({
+      ...identity,
+      evidence: evidence.filter((entry) => criteria.includes(entry.criterion)),
+    }),
+  );
   g.reviews.push({ id: turn.id, snapshot: frozen });
   g.status = "VERIFYING";
   g.reason = "Independent review";
@@ -422,6 +447,7 @@ export function reduce(
         invalidate(g, "Goal revised");
         g.revision++;
         g.amendments.push(event.text);
+        if (event.type === "answer") g.pending.push(g.reason);
         g.pending.push("User " + event.type + ": " + event.text);
         g.correction = undefined;
         g.stalls = 0;

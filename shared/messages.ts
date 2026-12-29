@@ -11,6 +11,7 @@ export const job = z.object({
   task: text,
   brief: text,
   scope: text,
+  criteria: z.array(text).optional(),
   checks: text,
   skills: text,
 });
@@ -25,6 +26,26 @@ export const plan = z.object({
   ready: z.boolean().default(false),
 });
 export const report = z.object({ summary: text, evidence: z.array(evidence) });
+const updates = z.array(
+  z.union([
+    z.string(),
+    report.extend({ task: text, status: z.enum(["reported", "failed"]) }),
+  ]),
+);
+export type Updates = z.infer<typeof updates>;
+
+// Single instructions and older goal records contain plain text.
+export function readUpdates(step: string): Updates {
+  if (step.startsWith("[")) {
+    try {
+      return updates.parse(JSON.parse(step));
+    } catch {
+      // Preserve plain text that happens to start with a bracket.
+    }
+  }
+  return [step];
+}
+
 const finding = z.object({
   criterion: text,
   evidence: text,

@@ -3,6 +3,7 @@ import {
   job,
   plan,
   report,
+  readUpdates,
   verdict,
   type Evidence,
 } from "../shared/messages.ts";
@@ -19,8 +20,8 @@ const titles = {
   NEEDS_USER: "Input needed",
 };
 
-const goal = z.object({
-  goalId: z.string().min(1),
+const identity = z.object({ goalId: z.string().min(1) });
+const goal = identity.extend({
   request: z.string(),
   criteria: z.array(z.string()),
   amendments: z.array(z.string()),
@@ -68,33 +69,54 @@ export function readPrompt(original: string): Message | undefined {
     "You are a fresh independent verifier, review ",
   );
   if (!coordinator && !worker && !verifier) return;
-  // The goal and assignment each occupy one JSON line. Skip the growing history.
-  const context = goal.safeParse(
-    json(original.match(/\nGoal: (.+)\n/)?.[1] ?? ""),
-  ).data;
-  if (!context) return;
-  const { goalId, request, amendments } = context;
-  const base = { goalId, original };
-  const changes = amendments.map((text) => ({ label: "Amendment", text }));
+  // Older chats include full goal context even on updates and assignments.
+  const raw = json(original.match(/\nGoal: (.+)\n/)?.[1] ?? "");
+  const id = identity.safeParse(raw).data;
+  if (!id) return;
+  const context = goal.safeParse(raw).data;
+  const base = { ...id, original };
+  const changes = (context?.amendments ?? []).map((text) => ({
+    label: "Amendment",
+    text,
+  }));
+  const background = context
+    ? [{ label: "Goal", text: context.request }, ...changes]
+    : [];
   if (coordinator) {
     const step = original.match(
       /\nNext step: ([\s\S]+)\nOutput \{"criteria":/,
     )?.[1];
     if (!step) return;
-    const initial = step === "Plan and begin this goal.";
+    const batch = readUpdates(step);
+    if (batch.some((item) => typeof item !== "string")) {
+      const single = batch.length === 1 ? batch[0] : undefined;
+      return {
+        ...base,
+        role: "coordinator",
+        title: single && typeof single !== "string" ? single.task : "Updates",
+        body: batch
+          .map((item) => {
+            if (typeof item === "string") return item;
+            return single
+              ? item.summary
+              : item.task + " (" + item.status + "): " + item.summary;
+          })
+          .join("\n"),
+        details: batch.flatMap((item) =>
+          typeof item === "string" ? [] : evidence(item.evidence),
+        ),
+      };
+    }
+    const initial = context && step === "Plan and begin this goal.";
     const update = step.match(/^([^\n]+?) \(reported\): ([\s\S]+)$/);
     return {
       ...base,
       role: "coordinator",
       title: initial ? "Goal" : (update?.[1] ?? "Next step"),
-      body: initial ? request : (update?.[2] ?? step),
+      body: initial ? context.request : (update?.[2] ?? batch.join("\n")),
       details: initial
         ? changes
-        : [
-            { label: "Goal", text: request },
-            ...changes,
-            ...criteria(context.criteria),
-          ],
+        : [...background, ...criteria(context?.criteria ?? [])],
     };
   }
   if (worker) {
@@ -111,17 +133,17 @@ export function readPrompt(original: string): Message | undefined {
         { label: "Scope", text: task.scope },
         { label: "Checks", text: task.checks },
         { label: "Skills", text: task.skills },
-        { label: "Goal", text: request },
-        ...changes,
+        ...criteria(task.criteria ?? []),
+        ...background,
       ],
     };
   }
-  if (!original.includes("\nFrozen snapshot: ")) return;
+  if (!context || !original.includes("\nFrozen snapshot: ")) return;
   return {
     ...base,
     role: "verifier",
     title: "Independent review",
-    body: request,
+    body: context.request,
     details: [...changes, ...criteria(context.criteria)],
   };
 }
@@ -132,7 +154,8 @@ export function readReply(
 ): Message | undefined {
   // Match the first field in each output template without parsing partial JSON.
   if (phase === "streaming") {
-    const key = original.match(/^\s*\{\s*"(\w+)"\s*:/)?.[1];
+    const field = original.match(/^\s*\{\s*"(\w+)"\s*:/)?.[1];
+    const key = field === "decision" || field === "jobs" ? "criteria" : field;
     if (key !== "criteria" && key !== "summary" && key !== "verdict") return;
     return {
       ...streaming[key],
