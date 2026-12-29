@@ -39,13 +39,21 @@ function agentTitle(g: Goal, t: Turn) {
   return `🎯 ${role}${number ? " " + number : ""} · ${g.id.slice(0, 8)}`;
 }
 
-async function receipt(ref: PaseoAgentHandle, id: string) {
+export async function receipt(
+  ref: PaseoAgentHandle,
+  id: string,
+  lastUsage?: PaseoAgent["lastUsage"],
+) {
   let page = await ref.timeline.refetch({ direction: "tail", limit: 50 });
   let answer: string | undefined;
+  let lastActivityAt: string | undefined;
+  const calls = new Set<string>();
   for (;;) {
     if (page.error || page.gap || page.staleCursor)
       throw Error(page.error ?? "Incomplete agent timeline");
-    for (const { item } of page.entries.reverse()) {
+    for (const { item, timestamp, turnId } of page.entries.reverse()) {
+      lastActivityAt ??= timestamp;
+      if (item.type === "tool_call") calls.add(item.callId);
       if (item.type === "assistant_message") answer ??= item.text;
       if (item.type === "user_message") {
         if (item.clientMessageId === id || item.messageId === id) {
@@ -55,8 +63,24 @@ async function receipt(ref: PaseoAgentHandle, id: string) {
           } catch {
             /* Invalid/missing final JSON is handled by the reducer. */
           }
-          return { delivered: true, output };
+          return {
+            delivered: true,
+            output,
+            receipt: {
+              providerTurnId: turnId,
+              startedAt: timestamp,
+              lastActivityAt,
+              toolCalls: calls.size,
+              responseBytes:
+                answer === undefined ? undefined : Buffer.byteLength(answer),
+              lastUsage,
+            },
+          };
         }
+        // An unrelated follow-up on this session owns the latest usage.
+        lastUsage = undefined;
+        lastActivityAt = undefined;
+        calls.clear();
         answer = undefined;
       }
     }
@@ -343,7 +367,7 @@ export class Paseo implements Adapter {
               queue.items.some((item) => item.id === turn.id) ||
               (busy && turn.phase === "sent")
                 ? { delivered: true }
-                : await receipt(ref, turn.id);
+                : await receipt(ref, turn.id, busy ? undefined : row.lastUsage);
             view.agents[turn.id] = { ...details, ...result };
           }
         }

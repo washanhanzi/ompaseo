@@ -23,7 +23,7 @@ In managed agent chats, Goal inbox summarizes prompts, plans, worker reports and
 
 The coordinator plans work, the daemon launches workers and collects their reports, and a fresh verifier inspects the result. Only a validated PASS can close a goal. Expand a goal under **Active goals** or **History** to see activity, the verdict and evidence. Answer a blocker in the goal or resolve a pending provider permission in the named agent. Use **Amend** to change a goal. Direct edits to the files in the home do not change goal state.
 
-**Pause** prevents new starts. An already running turn may finish. **Resume** replenishes the turn budget and reconciles before dispatching. **Cancel** is terminal and requests cancellation of outstanding owned turns. Failed stop requests remain on disk for retry.
+**Pause** prevents new starts. An already running turn may finish. **Resume** reconciles saved progress before dispatching. **Cancel** is terminal and requests cancellation of outstanding owned turns. Failed stop requests remain on disk for retry.
 
 ## Setup
 
@@ -51,13 +51,31 @@ The plugin creates `$PASEO_HOME/ompaseo/homes.json` on first load. The default d
     "verifier": "codex/gpt-6.2-sol",
     "settleMs": 5000,
     "silentMs": 1800000,
-    "maxTurns": 40,
     "maxStalls": 2
   }
 ]
 ```
 
 The orchestrator home holds the goal records. Local coordinators also receive the home path to read its `AGENTS.md`, `skills/` and `references/`. Remote coordinators use the project on the selected host. The plugin does not copy the home to that host. The daemon mirrors the brief, criteria and evidence index into `goals/<id>/{brief,criteria,evidence}.json`. Keep homes separate from targets. The plugin rejects local directory overlap after resolving symlinks. The authoritative records live in `$PASEO_HOME/ompaseo/state/<id>.json`. Back them up as private data. They contain prompts, decisions, worker reports, evidence and verdicts. The plugin does not prune history automatically.
+
+## Usage history
+
+Goals run without a turn budget. The daemon ignores legacy `maxTurns` and remaining budget values, including for existing goals. Previously paused goals stay paused until you resume them. Silence, repeated rework without progress, invalid verdicts and permission checks still apply.
+
+Expand an active goal or a goal in **History** to see scheduled turns by role. A coordinator can take many turns on one agent. Each new message scheduled by the orchestrator counts once, even when delivery needs retries. The total includes queued and voided turns. Use the per-turn phase to distinguish them from finished work.
+
+Each orchestrator home mirrors `goals/<id>/usage.json` from the private goal state on startup and after changes. This command summarizes the default home, including older goals.
+
+```sh
+jq -s 'map({goalId, status, agents, scheduled,
+  completed: ([.turns[] | select(.phase == "ended")] | length),
+  rework: ([.turns[] | select(.verdict == "REWORK")] | length)
+})' "${PASEO_HOME:-$HOME/.paseo}"/ompaseo/personal/goals/*/usage.json
+```
+
+- `history` records changes to status, reason, revision, scheduled turns and evidence. `turns` records agent and message IDs, role settings, task or review outcome, prompt bytes and lifecycle times. Daemon timestamps are Unix milliseconds. `sentAt` is the first observed delivery acknowledgement and `closedAt` is when the daemon observed completion or voided the turn. These can include polling delays.
+- When the timeline is available, `receipt` includes provider turn ID, ISO timestamps for the user message and last activity, unique tool calls and final response bytes. `lastUsage` preserves the latest provider snapshot when the managed message is still the latest on its agent. Providers may report input, cached input, output, context size or cost in USD. Snapshots can be cumulative or cover only the latest model call. **Do not sum them as billed totals.**
+- Missing fields mean unknown, including for older turns, interrupted work and unsupported provider metrics. Resuming a goal preserves its prior records. Back up the daemon state directory to keep this history. Where a one-time timeline backfill was performed, also preserve the adjacent `legacy-receipts.json`. Its `receipts` map uses the same turn IDs as `usage.json`. These are measurements for existing turns, so count each ID only once.
 
 ## How the loop works
 
@@ -75,7 +93,7 @@ The orchestrator home holds the goal records. Local coordinators also receive th
 3. Use `paseo host ls` to check daemon registrations. Connections configured only in a mobile or desktop app do not populate this list. Remote agent calls use `hosts.client(serverId)`. The picker uses a short-lived host channel for file explorer requests and accepts absolute paths on the destination, including Windows drive paths. A missing connection suspends decisions. The verifier runs on the same host as the artifacts. Remote evidence and relevant instructions cross hosts as prompt and result text. A remote stop uses archive for running agents because the routed high-level API lacks a turn-cancel method. A stop event missed while disconnected may be indistinguishable from an ordinary idle turn. Use inbox controls for durable pause and cancellation.
 4. Local review checks hash file contents, paths, modes and symlink targets, skipping `.git`, `node_modules`, `.venv`, `target` and `__pycache__`. Large directories can slow reconciliation. The snapshot freezes the evidence index. The verifier reads the live filesystem. On remote hosts independent inspection and reported revisions replace the local digest. Out-of-band remote edits and edits to skipped paths can escape automatic invalidation. Use **Amend** to record such changes before accepting review.
 5. With the default Goal inbox permissions, Codex runs the coordinator and verifier read-only with approval escalation disabled and unmatched permission requests denied. Workers use workspace-write, restricted temporary roots, network disabled in the sandbox and on-request approvals. These defaults disable web search and Codex multi-agent v2. Other providers and explicit Paseo access modes use their own permissions. The composer requires an explicit choice for modes marked dangerous or unattended. Paseo tool policy covers only requests the provider forwards. Provider-native integrations and already authorized MCP tools are outside that guarantee. The worker scope and ban on verifier delegation also rely on instructions. Use isolated provider accounts without privileged integrations for untrusted work. The plugin cannot enforce per-file authorization or prohibit every external side effect.
-6. The coordinator supplies the plan and copies relevant skill instructions into worker briefs. It must represent external CI checks and retries with a named timed wake. There is no direct CI integration or arbitrary process monitor. Explicit provider permission requests block immediately. Other dependencies require verifier confirmation and a user answer. The budget counts turns across roles. Token use and cost are uncapped.
+6. The coordinator supplies the plan and copies relevant skill instructions into worker briefs. It must represent external CI checks and retries with a named timed wake. There is no direct CI integration or arbitrary process monitor. Explicit provider permission requests block immediately. Other dependencies require verifier confirmation and a user answer. The plugin does not cap turns, tokens or cost.
 
 ## Reproduce the review path
 
@@ -83,7 +101,7 @@ Choose an empty project directory in Goal inbox and dispatch this integration go
 
 > Deliver hello.txt with exactly HELLO followed by one newline, and proof.txt with the actual byte comparison command and outcome. Use two criteria, “greeting” and “proof”. First delegate only hello.txt. After the worker reports, end the coordinator turn with no jobs, no wake and ready false. Leave proof.txt absent for independent review. On REWORK, delegate the missing proof to a new worker, index evidence for both criteria and request verification. Do not commit or publish.
 
-The expected sequence is a reported greeting, quiet coordinator, REWORK for missing proof, a second worker, and a fresh PASS. The deterministic tests exercise this path without a provider. They also cover crash recovery, duplicate events, disconnection, stale verdicts, budgets, blockers, user controls and nested work.
+The expected sequence is a reported greeting, quiet coordinator, REWORK for missing proof, a second worker, and a fresh PASS. The deterministic tests exercise this path without a provider. They also cover crash recovery, duplicate events, disconnection, stale verdicts, usage history, blockers, user controls and nested work.
 
 ## References
 

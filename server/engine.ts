@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
+import { recordUsage } from "./usage.ts";
 import { reduce } from "./reduce.ts";
 import type { Goal, Observation, Turn, Control, Event } from "./model.ts";
 
@@ -77,6 +78,7 @@ export class Engine {
 
   add(g: Goal) {
     if (this.goals.has(g.id)) throw Error("Duplicate goal");
+    g.createdAt = this.clock();
     this.save(g);
   }
 
@@ -109,7 +111,15 @@ export class Engine {
     let goal: Goal = current;
     const apply = (event: Event) => {
       const { state, effects } = reduce(goal, event);
-      if (JSON.stringify(goal) !== JSON.stringify(state)) this.save(state);
+      if (JSON.stringify(goal) !== JSON.stringify(state)) {
+        recordUsage(
+          goal,
+          state,
+          event,
+          event.type === "observe" ? event.now : this.clock(),
+        );
+        this.save(state);
+      }
       goal = state;
       return effects;
     };

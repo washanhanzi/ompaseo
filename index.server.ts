@@ -13,6 +13,7 @@ import {
 import { Engine, Store } from "./server/engine.ts";
 import { homes, project, root } from "./server/home.ts";
 import { browse, selectedTarget } from "./server/directories.ts";
+import { turnCounts } from "./server/usage.ts";
 import { newGoal } from "./server/model.ts";
 import { Paseo } from "./server/paseo.ts";
 
@@ -79,7 +80,7 @@ export default function contribute(server: PluginServerContext) {
                 serverId: g.target.host === "local" ? undefined : g.target.host,
               }
             : undefined,
-          remaining: g.budget,
+          turns: turnCounts(g),
           status: g.status,
           permission: !!g.permission,
           active: [...active],

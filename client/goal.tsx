@@ -145,8 +145,11 @@ export function GoalRow({
               {g.target}
             </Text>
             <Text style={secondary}>
-              {g.name}
-              {!resolved(g) && "  ·  " + g.remaining + " turns left"}
+              {g.name} · {g.turns.total} turns scheduled
+            </Text>
+            <Text style={secondary}>
+              Coordinator {g.turns.coordinator} · Workers {g.turns.worker} ·
+              Verifiers {g.turns.verifier}
             </Text>
             {g.active.map((a) => (
               <Text key={a} selectable style={secondary}>

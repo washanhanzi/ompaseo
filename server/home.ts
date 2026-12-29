@@ -8,6 +8,7 @@ import {
 import { join, isAbsolute, posix, sep, win32 } from "node:path";
 import { homedir } from "node:os";
 import { z } from "zod";
+import { usageReport } from "./usage.ts";
 import { atomic } from "./engine.ts";
 import { settings, type Goal, type Target, type Settings } from "./model.ts";
 
@@ -92,6 +93,7 @@ export function project(g: Goal) {
   const dir = join(g.config.home, "goals", g.id);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   for (const [name, data] of Object.entries({
+    usage: usageReport(g),
     brief: {
       request: g.request,
       target: g.target,

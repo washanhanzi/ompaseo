@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { usageReport } from "../server/usage.ts";
 import { Engine, Store, type Adapter } from "../server/engine.ts";
 import {
   agentTarget,
@@ -74,7 +75,6 @@ class Fake implements Adapter {
 
 function setup(
   t: import("node:test").TestContext,
-  maxTurns?: number,
   mode: "directory" | "worktree" = "directory",
 ) {
   const dir = mkdtempSync(join(tmpdir(), "ompaseo-"));
@@ -87,7 +87,7 @@ function setup(
     newGoal(
       "g",
       "greeting",
-      settings.parse({ name: "test", home: dir, settleMs: 10, maxTurns }),
+      settings.parse({ name: "test", home: dir, settleMs: 10 }),
       { host: "srv_windows", cwd: "C:\\work" },
       mode,
     ),
@@ -372,19 +372,80 @@ test("pause requested while observing prevents a new launch", async (t) => {
   assert.equal(fake.sent.length, 0);
 });
 
-test("an over-budget batch never partially dispatches, including after restart", async (t) => {
-  const { fake, tick, goal, restart } = setup(t, 2);
+test("a legacy goal can pass 40 turns across restarts and still reach review", async (t) => {
+  const { fake, tick, goal, restart } = setup(t);
+  Object.assign(goal(), { budget: 0 });
+  Object.assign(goal().config, { maxTurns: 40 });
   await tick();
-  fake.finish({ jobs: [task, { ...task, task: "docs" }] });
+  for (let i = 0; i < 5; i++) {
+    fake.finish({
+      jobs: Array.from({ length: 8 }, (_, n) => ({
+        ...task,
+        task: `task-${i}-${n}`,
+      })),
+    });
+    await tick();
+    restart();
+    for (const worker of fake.sent.slice(-8))
+      fake.finish({ summary: "done", evidence: [proof] }, worker);
+    await tick();
+  }
+  fake.finish({ ready: true });
+  await tick();
+  fake.finish(pass);
   await tick();
   restart();
+  const report = usageReport(goal());
+  assert.equal(report.status, "DONE");
+  assert.deepEqual(report.scheduled, {
+    total: 47,
+    coordinator: 6,
+    worker: 40,
+    verifier: 1,
+  });
+  assert.equal(report.agents, 42);
+  assert.equal(report.turns.at(-1)?.verdict, "PASS");
+});
+
+test("receipt recovery, repeated observations and pause preserve usage without duplicates", async (t) => {
+  const { fake, tick, goal, advance, restart } = setup(t);
+  fake.crash = true;
+  await assert.rejects(tick(), /crash/);
+  restart();
+  fake.crash = false;
+  advance(100);
   await tick();
-  assert.equal(goal().status, "PAUSED");
-  assert.equal(fake.sent.length, 1);
+  await tick();
+  advance(200);
+  fake.finish({ jobs: [task] });
+  fake.view.agents[fake.sent[0].id].receipt = {
+    startedAt: "2026-01-01T00:00:00Z",
+    lastActivityAt: "2026-01-01T00:00:01Z",
+    toolCalls: 3,
+    lastUsage: { inputTokens: 81, cachedInputTokens: 12, totalCostUsd: 0.02 },
+  };
+  await tick();
+  await tick({ type: "pause" });
+  restart();
+  await tick({ type: "resume" });
+  await tick({ type: "cancel" });
+  restart();
+  const { history, turns } = usageReport(goal());
+  assert.equal(turns.filter((t) => t.id === fake.sent[0].id).length, 1);
+  assert.equal(turns[0].queuedAt, 0);
+  assert.equal(turns[0].sentAt, 100);
+  assert.equal(turns[0].closedAt, 300);
+  assert.equal(turns[0].receipt?.lastUsage?.inputTokens, 81);
+  assert.equal(turns[1].phase, "void");
+  assert.equal(turns[1].receipt, undefined);
+  assert.deepEqual(
+    history.filter((h) => h.event !== "observe").map((h) => h.event),
+    ["pause", "resume", "cancel"],
+  );
 });
 
 test("a restart after worktree creation keeps all roles on the new checkout and host", async (t) => {
-  const { fake, tick, goal, restart } = setup(t, undefined, "worktree");
+  const { fake, tick, goal, restart } = setup(t, "worktree");
   const checkout = "C:\\worktrees\\goal";
   const workspace = { id: "goal-workspace", cwd: checkout };
   fake.createWorkspace = async () => workspace;

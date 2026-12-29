@@ -1,3 +1,4 @@
+import type { PaseoAgent } from "@getpaseo/client";
 import { z } from "zod";
 import {
   providerModel,
@@ -28,7 +29,6 @@ export const settings = z.object({
   verifier: providerModel.default("codex/gpt-6.2-sol"),
   settleMs: z.number().int().nonnegative().default(5000),
   silentMs: z.number().int().positive().default(1800000),
-  maxTurns: z.number().int().positive().default(40),
   maxStalls: z.number().int().positive().default(2),
 });
 export type Settings = z.infer<typeof settings>;
@@ -70,6 +70,15 @@ export type Review = {
   verdict?: Verdict;
   invalid?: string;
 };
+export type Receipt = {
+  providerTurnId?: string;
+  startedAt: string;
+  lastActivityAt: string;
+  toolCalls: number;
+  responseBytes?: number;
+  // Provider snapshots may be cumulative or refer to the last model call.
+  lastUsage?: PaseoAgent["lastUsage"];
+};
 export type Turn = {
   id: string;
   agent: string;
@@ -79,6 +88,12 @@ export type Turn = {
   instruction: string;
   revision: number;
   message?: string;
+  queuedAt?: number;
+  sentAt?: number;
+  closedAt?: number;
+  promptBytes?: number;
+  receipt?: Receipt;
+  failed?: boolean;
   phase: "queued" | "sent" | "ended" | "void";
   workspaceId?: string;
 };
@@ -107,7 +122,16 @@ export type Goal = {
   correction?: Snapshot;
   stalls: number;
   errors: number;
-  budget: number;
+  createdAt?: number;
+  history?: {
+    at: number;
+    event: Event["type"];
+    status: Status;
+    reason: string;
+    revision: number;
+    turns: number;
+    evidence: number;
+  }[];
   wake?: { reason: string; at: number };
   quietSince?: number;
   ready?: boolean;
@@ -155,7 +179,6 @@ export function newGoal(
     reviews: [],
     stalls: 0,
     errors: 0,
-    budget: config.maxTurns,
     pending: ["Plan and begin this goal."],
     reason: "Queued",
     active: [],
@@ -176,6 +199,7 @@ export type Observation = {
       stopped?: boolean;
       failed?: boolean;
       output?: unknown;
+      receipt?: Receipt;
     }
   >;
   active: string[];

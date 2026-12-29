@@ -72,7 +72,6 @@ function queue(g: Goal, role: Turn["role"], instruction: string): Turn {
   if (role === "verifier") g.activeReview = id;
   turn.message = prompt(g, turn);
   g.turns.push(turn);
-  g.budget--;
   g.quietSince = undefined;
   g.ready = false;
   return turn;
@@ -158,6 +157,8 @@ function collect(
   if (attempt) attempt.status = "running";
   if (agent?.busy) return;
   t.phase = "ended";
+  t.receipt = agent?.receipt;
+  t.failed = agent?.failed;
   g.quietSince = undefined;
   const output = agent?.failed ? undefined : agent?.output;
   if (attempt) {
@@ -178,10 +179,6 @@ function collect(
     if (data.wake)
       g.wake = { reason: data.wake.reason, at: now + data.wake.seconds * 1000 };
     g.ready = data.ready;
-    if (data.jobs.length > g.budget) {
-      pause(g, "Turn budget too small for proposed jobs. Resume to replan.");
-      return;
-    }
     for (const job of data.jobs) {
       const next = queue(g, "worker", JSON.stringify(job));
       g.attempts.push({
@@ -246,7 +243,6 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
     collect(g, t, record, now);
     if (t.phase === "ended") delete t.message;
   }
-  if (g.status === "PAUSED") return [];
   if (
     g.coordinator &&
     !view.agents[g.coordinator] &&
@@ -304,10 +300,6 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
       .map((turn) => ({ type: "send", turn }));
   }
   if (!busy && g.pending.length) {
-    if (g.budget <= 0) {
-      pause(g, "Turn budget exhausted");
-      return [];
-    }
     g.status = "RUNNING";
     g.reason = "Resuming coordinator";
     return [
@@ -329,10 +321,6 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
   g.status = "WAITING";
   g.reason = "Settling";
   if (!g.ready && now - g.quietSince < g.config.settleMs) return [];
-  if (g.budget <= 0) {
-    pause(g, "Turn budget exhausted");
-    return [];
-  }
   if (g.correction) {
     const last = g.correction;
     g.correction = undefined;
@@ -420,7 +408,6 @@ export function reduce(
         break;
       case "resume":
         if (g.status === "PAUSED") {
-          g.budget = g.config.maxTurns;
           g.errors = g.stalls = 0;
           g.correction = undefined;
           g.status = "RUNNING";

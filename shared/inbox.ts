@@ -37,7 +37,12 @@ const card = z.object({
   verdict: z.string(),
   evidence: z.array(z.string()),
   permission: z.boolean(),
-  remaining: z.number(),
+  turns: z.object({
+    total: z.number(),
+    coordinator: z.number(),
+    worker: z.number(),
+    verifier: z.number(),
+  }),
 });
 const board = z.object({
   homes: z.array(
