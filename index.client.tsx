@@ -87,7 +87,7 @@ function Screen({
           key={board.historyCount}
           c={c}
           compact={compact}
-          scope={["history", host.id, board.hosts]}
+          scope={["history", host.id, board.hosts, board.historyPending]}
           count={board.historyCount}
           load={(offset) => loadHistory({ offset })}
           render={renderGoal}

@@ -7,6 +7,7 @@ import {
   control,
   dispatch,
   goalDrafts,
+  goalDetails,
   goalEvidence,
   goalHistory,
   rolePreferences,
@@ -16,7 +17,12 @@ import { Engine, Store } from "./server/engine.ts";
 import { baseline } from "./server/repositories.ts";
 import { homes, project, root, targetFor } from "./server/home.ts";
 import { browse, selectedTarget } from "./server/directories.ts";
-import { activeGoals, historyPage, evidencePage } from "./server/inbox.ts";
+import {
+  detailPage,
+  activeGoals,
+  historyPage,
+  evidencePage,
+} from "./server/inbox.ts";
 import { newGoal } from "./server/model.ts";
 import { registerTools } from "./server/tools.ts";
 import { Paseo } from "./server/paseo.ts";
@@ -153,6 +159,9 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(goalHistory, ({ offset }) =>
     historyPage(engine.goals.values(), hosts, errors, offset),
+  );
+  server.handle(goalDetails, ({ id, revision, offset, section }) =>
+    detailPage(engine.goals.get(id), revision, offset, section),
   );
   server.handle(goalEvidence, ({ id, revision, offset }) =>
     evidencePage(engine.goals.get(id), revision, offset),

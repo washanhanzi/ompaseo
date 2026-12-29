@@ -1,6 +1,15 @@
 import { pageSize, type Board } from "../shared/inbox.ts";
 import { currentEvidence, type Goal } from "./model.ts";
+import { findingSummary, unresolved } from "./findings.ts";
+import { currentPhase } from "./phases.ts";
 import { turnCounts } from "./usage.ts";
+
+function stopping(g: Goal) {
+  return (
+    g.status === "CANCELLED" &&
+    (!!g.stops.length || (!!g.repositories && !g.cancellation))
+  );
+}
 
 function card(
   g: Goal,
@@ -8,6 +17,8 @@ function card(
   errors: ReadonlyMap<string, string>,
 ): Board["goals"][number] {
   const last = g.reviews.at(-1);
+  const phase = currentPhase(g);
+  const open = unresolved(g);
   const projectPath =
     g.workspaceSource?.kind === "worktree"
       ? g.workspaceSource.cwd
@@ -45,11 +56,40 @@ function card(
       : undefined,
     turns: turnCounts(g),
     status: g.status,
-    permission: !!g.permission,
+    health: {
+      phase: g.phases
+        ? phase
+          ? "Phase " +
+            ((g.phaseIndex ?? 0) + 1) +
+            " of " +
+            g.phases.length +
+            " · " +
+            phase.name
+          : "Final integration"
+        : undefined,
+      attempts: g.attempts.length,
+      reviews: g.reviews.filter((r) => !r.invalid && r.verdict).length,
+      designs: g.reviews.filter((r) => r.advice).length,
+      open: open.length,
+      recurring: open.filter((f) => f.reports.length > 1).length,
+      stalls: g.stalls,
+      findings: g.findings.length,
+      repositories: g.repositories?.length ?? 0,
+      cancellation: g.cancellation?.length ?? 0,
+      stopping: stopping(g),
+    },
     active: [...active],
     reason: errors.get(g.id) ?? g.reason,
     verdict:
       last?.invalid ??
+      (last?.design
+        ? last.advice
+          ? "Design reviewed"
+          : "Design review in progress"
+        : undefined) ??
+      (last?.snapshot.phase && last.verdict?.verdict === "PASS"
+        ? "Checkpoint passed · " + last.snapshot.phase
+        : undefined) ??
       last?.verdict?.verdict ??
       (last ? "Review in progress" : "Awaiting review"),
     evidenceCount: g.evidence.length,
@@ -72,12 +112,15 @@ export function activeGoals(
   errors: ReadonlyMap<string, string>,
 ) {
   let historyCount = 0;
+  let historyPending = 0;
   const goals: Board["goals"] = [];
   for (const g of all) {
-    if (resolved(g)) historyCount++;
-    else goals.push(card(g, hosts, errors));
+    if (resolved(g)) {
+      historyCount++;
+      if (stopping(g)) historyPending++;
+    } else goals.push(card(g, hosts, errors));
   }
-  return { goals: goals.reverse(), historyCount };
+  return { goals: goals.reverse(), historyCount, historyPending };
 }
 
 export function historyPage(
@@ -118,6 +161,60 @@ export function evidencePage(
       " @ " +
       e.revision +
       " · " +
-      e.check,
+      e.check +
+      (e.regression
+        ? " · " +
+          e.regression.findingId +
+          " · " +
+          [
+            e.regression.reproduction,
+            e.regression.result,
+            e.regression.preservation,
+            e.regression.dispute,
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : ""),
   );
+}
+
+export function detailPage(
+  g: Goal | undefined,
+  revision: number,
+  offset: number,
+  section: "findings" | "cancellation",
+) {
+  if (!g || g.revision !== revision)
+    throw Error("Goal changed. Refresh the goal.");
+  if (section === "cancellation")
+    return (g.cancellation ?? []).slice(offset, offset + pageSize);
+  const open = new Map(findingSummary(g).map((f) => [f.id, f]));
+  return newestPage(g.findings, offset).map((f) => {
+    const current = open.get(f.id);
+    const resolution = g.reviews
+      .find((r) => r.id === f.verifiedBy)
+      ?.verdict?.resolutions?.find((r) => r.id === f.id);
+    const status =
+      f.revision !== g.revision
+        ? "Previous revision"
+        : (current?.status.replaceAll("_", " ").toLowerCase() ?? "verified");
+    return [
+      [
+        f.id,
+        status,
+        f.latest.mechanism,
+        "Reports " + f.reports.length,
+        "Attempts " + f.attempts.length,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      f.latest.gap,
+      "Original evidence · " + f.original.evidence,
+      resolution
+        ? resolution.evidenceId + " · " + resolution.verification
+        : [current?.evidenceId, f.latest.next_action]
+            .filter(Boolean)
+            .join(" · "),
+    ].join("\n");
+  });
 }

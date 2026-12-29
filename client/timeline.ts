@@ -91,7 +91,7 @@ function questionDetails(q: Ask) {
 
 function reviewDetails(review: Verdict) {
   return review.findings.map((f) => ({
-    label: f.criterion,
+    label: "id" in f && f.id ? f.id + " · " + f.criterion : f.criterion,
     text: [f.evidence, f.gap, f.next_action].filter(Boolean).join("\n"),
   }));
 }
@@ -170,9 +170,12 @@ export function readPrompt(original: string): Message | undefined {
   const worker = original.startsWith(
     "Implement only the bounded assignment below in the project directory.",
   );
-  const verifier = original.startsWith(
-    "You are a fresh independent verifier, review ",
+  const design = original.startsWith(
+    "You are a fresh independent verifier, design review ",
   );
+  const verifier =
+    design ||
+    original.startsWith("You are a fresh independent verifier, review ");
   if (!coordinator && !worker && !verifier) return;
   // Older chats include full goal context even on updates and assignments.
   const raw = json(original.match(/\nGoal: (.+)\n/)?.[1] ?? "");
@@ -255,9 +258,7 @@ export function readPrompt(original: string): Message | undefined {
   return {
     ...base,
     role: "verifier",
-    title: original.includes("verifier, design review")
-      ? "Design review"
-      : "Independent review",
+    title: design ? "Design review" : "Independent review",
     body: context.request,
     details: [...changes, ...criteria(context.criteria)],
   };
@@ -392,6 +393,12 @@ export function readReply(
             ? " criterion checked"
             : " criteria checked")
         : review.findings.map((f) => f.gap).join("\n"),
-    details: [...reviewDetails(review)],
+    details: [
+      ...reviewDetails(review),
+      ...(review.resolutions ?? []).map((r) => ({
+        label: r.id + " · " + r.evidenceId,
+        text: r.verification,
+      })),
+    ],
   };
 }

@@ -5,6 +5,7 @@ import { useState, type ReactNode } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import {
   control,
+  goalDetails,
   goalEvidence,
   pageSize,
   type Board,
@@ -109,7 +110,16 @@ export function GoalRow({
 }) {
   const change = useRpc(control);
   const loadEvidence = useRpc(goalEvidence);
-  const [showEvidence, reveal] = useState(false);
+  const loadDetails = useRpc(goalDetails);
+  const [section, reveal] = useState<
+    "findings" | "evidence" | "cancellation"
+  >();
+  const h = g.health;
+  const counts = {
+    findings: h.findings,
+    evidence: g.evidenceCount,
+    cancellation: h.cancellation,
+  };
   const workspace = g.workspace;
   const [text, edit] = useState("");
   const [expanded, toggle] = useState(!resolved(g));
@@ -226,13 +236,35 @@ export function GoalRow({
               Coordinator {g.turns.coordinator} · Workers {g.turns.worker} ·
               Verifiers {g.turns.verifier}
             </Text>
+            {h.phase && (
+              <Text style={{ color: c.foreground, fontWeight: "600" }}>
+                {h.phase}
+              </Text>
+            )}
+            <Text style={secondary}>
+              Worker attempts {h.attempts} · Reviews {h.reviews} · Design
+              reviews {h.designs}
+            </Text>
+            {h.repositories > 0 && (
+              <Text style={secondary}>
+                {h.repositories} Git {h.repositories === 1 ? "root" : "roots"}{" "}
+                tracked
+              </Text>
+            )}
+            {h.stopping && (
+              <Text style={secondary}>
+                Stopping agents and recording changes…
+              </Text>
+            )}
             {g.active.map((a) => (
               <Text key={a} selectable style={secondary}>
                 {a}
               </Text>
             ))}
           </View>
-          {(g.verdict !== "Awaiting review" || g.evidenceCount > 0) && (
+          {(g.verdict !== "Awaiting review" ||
+            g.evidenceCount > 0 ||
+            h.cancellation > 0) && (
             <View
               style={{
                 borderLeftWidth: 2,
@@ -244,40 +276,71 @@ export function GoalRow({
               <Text style={{ color: c.foreground, fontWeight: "500" }}>
                 Review · {g.verdict}
               </Text>
-              {g.evidenceCount > 0 && (
-                <View style={row}>
-                  <Button
-                    compact={compact}
-                    c={c}
-                    label={
-                      showEvidence
-                        ? "Hide evidence"
-                        : `Show evidence (${g.evidenceCount})`
-                    }
-                    onPress={() => reveal(!showEvidence)}
-                  />
-                </View>
+              {(h.findings > 0 || h.stalls > 0) && (
+                <Text
+                  style={{
+                    ...secondary,
+                    color:
+                      h.open || h.stalls ? c.statusWarning : c.foregroundMuted,
+                  }}
+                >
+                  Open {h.open} · Recurring {h.recurring} · Stalled rounds{" "}
+                  {h.stalls}
+                </Text>
               )}
-              {showEvidence && g.evidenceCount > 0 && (
+              <View style={wrap}>
+                {(["findings", "evidence", "cancellation"] as const).map(
+                  (key) =>
+                    counts[key] > 0 && (
+                      <Button
+                        key={key}
+                        compact={compact}
+                        c={c}
+                        label={
+                          (section === key ? "Hide " : "Show ") +
+                          (key === "cancellation"
+                            ? "cancellation report"
+                            : key) +
+                          " (" +
+                          counts[key] +
+                          ")"
+                        }
+                        onPress={() =>
+                          reveal(section === key ? undefined : key)
+                        }
+                      />
+                    ),
+                )}
+              </View>
+              {section && counts[section] > 0 && (
                 <Pages
-                  key={g.revision}
+                  key={section + g.revision}
                   c={c}
                   compact={compact}
                   scope={[
-                    "evidence",
+                    section,
                     hostId,
                     g.id,
                     g.revision,
                     g.turns.total,
                     g.status,
+                    h.open,
+                    g.evidenceCount,
                   ]}
-                  count={g.evidenceCount}
+                  count={counts[section]}
                   load={(offset) =>
-                    loadEvidence({ id: g.id, revision: g.revision, offset })
+                    section === "evidence"
+                      ? loadEvidence({ id: g.id, revision: g.revision, offset })
+                      : loadDetails({
+                          id: g.id,
+                          revision: g.revision,
+                          section,
+                          offset,
+                        })
                   }
-                  render={(e, i) => (
+                  render={(line, i) => (
                     <Text key={i} selectable style={secondary}>
-                      {e}
+                      {line}
                     </Text>
                   )}
                 />

@@ -42,7 +42,19 @@ const card = z.object({
   verdict: z.string(),
   evidenceCount: z.number().int().nonnegative(),
   revision: z.number().int().nonnegative(),
-  permission: z.boolean(),
+  health: z.object({
+    phase: z.string().optional(),
+    attempts: z.number(),
+    reviews: z.number(),
+    designs: z.number(),
+    open: z.number(),
+    recurring: z.number(),
+    stalls: z.number(),
+    findings: z.number(),
+    repositories: z.number(),
+    cancellation: z.number(),
+    stopping: z.boolean(),
+  }),
   turns: z.object({
     total: z.number(),
     coordinator: z.number(),
@@ -61,6 +73,7 @@ const board = z.object({
   ),
   hosts: z.array(z.object({ host: text, label: text })),
   goals: z.array(card),
+  historyPending: z.number().optional(),
   historyCount: z.number().int().nonnegative(),
 });
 export type Board = z.infer<typeof board>;
@@ -85,6 +98,15 @@ export const goalHistory = defineRpc({
 export const goalEvidence = defineRpc({
   name: "goals.evidence",
   input: page.extend({ id: text, revision: z.number().int().nonnegative() }),
+  output: z.array(z.string()),
+});
+export const goalDetails = defineRpc({
+  name: "goals.details",
+  input: page.extend({
+    id: text,
+    revision: z.number().int().nonnegative(),
+    section: z.enum(["findings", "cancellation"]),
+  }),
   output: z.array(z.string()),
 });
 export const directories = defineRpc({

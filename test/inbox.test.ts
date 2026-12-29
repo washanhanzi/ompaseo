@@ -1,9 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { activeGoals, evidencePage, historyPage } from "../server/inbox.ts";
+import {
+  activeGoals,
+  detailPage,
+  evidencePage,
+  historyPage,
+} from "../server/inbox.ts";
 import { newGoal, settings } from "../server/model.ts";
 import { pageSize } from "../shared/inbox.ts";
-import { proof } from "./harness.ts";
+import { proof, setup, reject } from "./harness.ts";
 
 const config = settings.parse({ name: "Personal", home: "/goals" });
 function goal(i: number) {
@@ -53,4 +58,48 @@ test("evidence pages reject an old revision and label previous checks after amen
   assert.equal(older.length, 1);
   assert.match(older[0], /E1 .*previous revision/);
   assert.ok(older[0].includes(proof.check));
+});
+
+test("the board exposes progress without broadcasting private counterexamples and rejects stale detail requests", async (t) => {
+  const { fake, tick, goal } = setup(t);
+  await tick();
+  fake.finish({ ready: true });
+  await tick();
+  fake.finish(reject);
+  await tick();
+  const g = goal();
+  const board = activeGoals([g], [], new Map());
+  assert.equal(board.goals[0].health.open, 1);
+  assert.ok(!JSON.stringify(board).includes("no file"));
+  assert.match(
+    detailPage(g, g.revision, 0, "findings")[0],
+    /F1.*open[\s\S]*no file/,
+  );
+  await tick({ type: "amend", text: "Update requirement" });
+  assert.throws(() => detailPage(goal(), g.revision, 0, "findings"), /changed/);
+  assert.match(
+    detailPage(goal(), goal().revision, 0, "findings")[0],
+    /Previous revision/,
+  );
+});
+
+test("history refreshes when cancellation records arrive after the goal has moved off the active board", () => {
+  const g = goal(1);
+  g.repositories = [];
+  g.status = "CANCELLED";
+  const before = activeGoals([g], [], new Map());
+  g.cancellation = Array.from(
+    { length: pageSize + 1 },
+    (_, i) => "commit " + i,
+  );
+  const after = activeGoals([g], [], new Map());
+  assert.equal(before.historyCount, after.historyCount);
+  assert.notEqual(before.historyPending, after.historyPending);
+  assert.deepEqual(
+    [
+      ...detailPage(g, 1, 0, "cancellation"),
+      ...detailPage(g, 1, pageSize, "cancellation"),
+    ],
+    g.cancellation,
+  );
 });
