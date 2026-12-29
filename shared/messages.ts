@@ -7,7 +7,9 @@ const evidence = z.object({
   revision: text,
   check: text,
 });
+const taskId = z.string().regex(/^T[1-9]\d{0,8}$/);
 export const job = z.object({
+  taskId: taskId.optional(),
   task: text,
   brief: text,
   scope: text,
@@ -25,11 +27,30 @@ export const plan = z.object({
     .optional(),
   ready: z.boolean().default(false),
 });
-export const report = z.object({ summary: text, evidence: z.array(evidence) });
+const outcome = z.enum([
+  "completed",
+  "partial",
+  "blocked",
+  "needs_decision",
+  "failed",
+]);
+export type WorkerOutcome = z.infer<typeof outcome>;
+export const report = z.object({
+  // Old sessions did not distinguish a valid response from success.
+  outcome: outcome.optional(),
+  summary: text,
+  evidence: z.array(evidence),
+});
 const updates = z.array(
   z.union([
     z.string(),
-    report.extend({ task: text, status: z.enum(["reported", "failed"]) }),
+    report.extend({
+      task: text,
+      status: z.enum(["reported", "failed"]),
+      taskId: taskId.optional(),
+      attemptId: text.optional(),
+      goalRevision: z.number().int().optional(),
+    }),
   ]),
 );
 export type Updates = z.infer<typeof updates>;

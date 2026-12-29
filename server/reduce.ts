@@ -3,10 +3,16 @@ import { prompt } from "./prompts.ts";
 import { createHash } from "node:crypto";
 import {
   agentTarget,
+  currentEvidence,
+  indexCriteria,
+  nextTaskId,
+  normalizeGoal,
   plan,
+  registerAttempt,
   report,
   verdict,
   type Effect,
+  type Attempt,
   type Event,
   type Goal,
   type Observation,
@@ -22,15 +28,15 @@ function digest(value: unknown) {
 
 function snapshot(g: Goal, tree: string): Snapshot {
   // Collapse retries of the same task. Attempt IDs, messages and verifier activity are not work.
-  const tasks = new Map(g.attempts.map((a) => [a.task, a.status]));
-  const { revision, criteriaRevision, evidenceRevision, criteria, evidence } =
-    g;
+  const tasks = g.tasks.map((t) => [t.id, t.status]);
+  const { revision, criteriaRevision, evidenceRevision, criteria } = g;
   const key = digest([
+    "revision-scoped-evidence-v2",
     revision,
     criteriaRevision,
     evidenceRevision,
     tree,
-    [...tasks].sort(),
+    tasks,
   ]);
   return {
     key,
@@ -38,18 +44,49 @@ function snapshot(g: Goal, tree: string): Snapshot {
     criteriaRevision,
     evidenceRevision,
     criteria,
-    evidence,
+    evidence: currentEvidence(g),
     tree,
   };
 }
 
-function index(g: Goal, additions: Evidence[]) {
-  const entries = new Map(g.evidence.map((e) => [JSON.stringify(e), e]));
-  for (const e of additions) entries.set(JSON.stringify(e), e);
-  if (entries.size !== g.evidence.length) {
-    g.evidence = [...entries.values()];
-    g.evidenceRevision++;
+function index(g: Goal, additions: Evidence[], turn: Turn, attempt?: Attempt) {
+  if (!additions.length) return;
+  const goalRevision = turn.revision ?? 1;
+  const key = (e: Evidence) =>
+    JSON.stringify([e.criterion, e.path, e.revision, e.check]);
+  const entries = new Map(
+    g.evidence
+      .filter((e) => e.goalRevision === goalRevision)
+      .map((e) => [key(e), e]),
+  );
+  const before = g.evidence.length;
+  for (const item of additions) {
+    const identity = key(item);
+    let entry = entries.get(identity);
+    if (!entry) {
+      entry = {
+        ...item,
+        id: "E" + (g.evidence.length + 1),
+        goalRevision,
+        turnId: turn.id,
+        taskId: attempt?.taskId,
+        attemptId: attempt?.id,
+      };
+      g.evidence.push(entry);
+      entries.set(identity, entry);
+    }
+    if (attempt && !attempt.evidenceIds.includes(entry.id))
+      attempt.evidenceIds.push(entry.id);
   }
+  if (g.evidence.length !== before && goalRevision === g.revision)
+    g.evidenceRevision++;
+}
+
+function setStatus(g: Goal, attempt: Attempt, status: Attempt["status"]) {
+  attempt.status = status;
+  const task = g.tasks.find((t) => t.id === attempt.taskId)!;
+  if (task.attempts.at(-1) === attempt.id)
+    task.status = attempt.outcome ?? status;
 }
 
 function queue(g: Goal, role: Turn["role"], instruction: string): Turn {
@@ -104,7 +141,9 @@ function finishReview(g: Goal, output: unknown, now: number) {
     review.snapshot.criteria.every(
       (c) =>
         pass.findings.some((f) => f.criterion === c) &&
-        review.snapshot.evidence.some((e) => e.criterion === c),
+        review.snapshot.evidence.some(
+          (e) => e.criterion === c && (e.goalRevision ?? 1) === g.revision,
+        ),
     );
   if (!result || (result.verdict === "PASS" && !covered(result))) {
     review.invalid =
@@ -122,6 +161,9 @@ function finishReview(g: Goal, output: unknown, now: number) {
     case "PASS":
       g.status = "DONE";
       g.reason = "Verified every criterion";
+      for (const task of g.tasks)
+        if (task.revision === g.revision && task.status === "completed")
+          task.status = "verified";
       break;
     case "NEEDS_USER":
       g.status = "BLOCKED";
@@ -149,13 +191,13 @@ function collect(
   agent: Observation["agents"][string] | undefined,
   now: number,
 ) {
-  const attempt = g.attempts.find((a) => a.id === t.id);
+  const attempt = g.attempts.find((a) => a.id === t.attemptId);
   if (agent?.delivered) {
     t.phase = "sent";
     t.workspaceId = agent.workspaceId;
   }
   if (t.phase !== "sent") return;
-  if (attempt) attempt.status = "running";
+  if (attempt) setStatus(g, attempt, "running");
   if (agent?.busy) return;
   t.phase = "ended";
   t.receipt = agent?.receipt;
@@ -164,13 +206,19 @@ function collect(
   const output = agent?.failed ? undefined : agent?.output;
   if (attempt) {
     const data = report.safeParse(output).data;
-    attempt.status = data ? "reported" : "failed";
+    attempt.outcome = data ? data.outcome : "failed";
+    const status = data ? "reported" : "failed";
+    setStatus(g, attempt, status);
     attempt.result = data?.summary ?? "Worker stopped without a valid report";
     const before = g.evidence.length;
-    index(g, data?.evidence ?? []);
+    index(g, data?.evidence ?? [], t, attempt);
     g.pending.push({
       task: attempt.task,
-      status: attempt.status,
+      status,
+      taskId: attempt.taskId,
+      attemptId: attempt.id,
+      outcome: attempt.outcome,
+      goalRevision: attempt.revision,
       summary: attempt.result,
       evidence: g.evidence.slice(before),
     });
@@ -180,21 +228,37 @@ function collect(
     if (!data) return; // A quiet or failed planning turn still gets an independent review.
     if (data.criteria && digest(data.criteria) !== digest(g.criteria)) {
       g.criteria = [...new Set(data.criteria)];
+      indexCriteria(g);
       g.criteriaRevision++;
     }
     if (data.decision) g.decisions.push(data.decision);
-    index(g, data.evidence);
+    index(g, data.evidence, t);
     if (data.wake)
       g.wake = { reason: data.wake.reason, at: now + data.wake.seconds * 1000 };
     g.ready = data.ready;
     for (const job of data.jobs) {
-      const next = queue(g, "worker", JSON.stringify(job));
-      g.attempts.push({
+      const task = g.tasks.find((t) =>
+        job.taskId ? t.id === job.taskId : t.task === job.task,
+      );
+      if (task && ["queued", "running", "unknown"].includes(task.status)) {
+        g.pending.push("Already in progress: " + task.id);
+        continue;
+      }
+      const taskId = task?.id ?? job.taskId ?? nextTaskId(g);
+      const next = queue(g, "worker", JSON.stringify({ ...job, taskId }));
+      next.attemptId = next.id;
+      const attempt: Attempt = {
         ...job,
         id: next.id,
+        taskId,
+        revision: next.revision,
+        turnIds: [next.id],
+        evidenceIds: [],
         agent: next.agent,
         status: "queued",
-      });
+      };
+      g.attempts.push(attempt);
+      registerAttempt(g, attempt);
     }
   }
 }
@@ -203,7 +267,7 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
   g.active = [...view.active];
   if (view.unknown) {
     for (const a of g.attempts)
-      if (!a.result && a.status !== "cancelled") a.status = "unknown";
+      if (!a.result && a.status !== "cancelled") setStatus(g, a, "unknown");
     g.quietSince = undefined;
     g.status = g.activeReview ? "VERIFYING" : "WAITING";
     g.reason = view.unknown;
@@ -215,8 +279,8 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
   const stopped = open.find((t) => view.agents[t.id]?.stopped);
   if (stopped) {
     stopped.phase = "void";
-    const a = g.attempts.find((a) => a.id === stopped.id);
-    if (a) a.status = "cancelled";
+    const a = g.attempts.find((a) => a.id === stopped.attemptId);
+    if (a) setStatus(g, a, "cancelled");
     pause(g, "Agent stopped by user");
     return [];
   }
@@ -244,8 +308,8 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
       t.revision !== g.revision
     ) {
       t.phase = "void";
-      const job = g.attempts.find((a) => a.id === t.id);
-      if (job) job.status = "cancelled";
+      const job = g.attempts.find((a) => a.id === t.attemptId);
+      if (job) setStatus(g, job, "cancelled");
       // An unsent update may also contain earlier amendments or worker results.
       if (t.role === "coordinator" && !t.first)
         g.pending.unshift(...readUpdates(t.instruction));
@@ -309,7 +373,11 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
   const batching =
     sent.some((t) => t.role === "worker") &&
     g.pending.every(
-      (item) => typeof item !== "string" && item.status === "reported",
+      (item) =>
+        typeof item !== "string" &&
+        item.status === "reported" &&
+        (!item.outcome || item.outcome === "completed") &&
+        (!item.goalRevision || item.goalRevision === g.revision),
     );
   if (!busy && g.pending.length && !batching) {
     g.status = "RUNNING";
@@ -369,15 +437,8 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
       }
     } else g.stalls = 0;
   }
-  const { criteria, evidence, ...identity } = frozen;
-  const turn = queue(
-    g,
-    "verifier",
-    JSON.stringify({
-      ...identity,
-      evidence: evidence.filter((entry) => criteria.includes(entry.criterion)),
-    }),
-  );
+  const { criteria, ...identity } = frozen;
+  const turn = queue(g, "verifier", JSON.stringify(identity));
   g.reviews.push({ id: turn.id, snapshot: frozen });
   g.status = "VERIFYING";
   g.reason = "Independent review";
@@ -388,7 +449,7 @@ export function reduce(
   state: Goal,
   event: Event,
 ): { state: Goal; effects: Effect[] } {
-  const g = structuredClone(state);
+  const g = normalizeGoal(structuredClone(state));
   let effects: Effect[] = [];
   if (g.status === "CANCELLED") {
     if (event.type === "stop")
@@ -420,7 +481,7 @@ export function reduce(
               g.stops.push({ agent: t.agent, host: t.host });
             t.phase = "void";
           }
-        for (const a of g.attempts) if (!a.result) a.status = "cancelled";
+        for (const a of g.attempts) if (!a.result) setStatus(g, a, "cancelled");
         invalidate(g, "Cancelled");
         g.status = "CANCELLED";
         g.reason = "Cancelled by user";

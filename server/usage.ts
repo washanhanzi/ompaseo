@@ -75,6 +75,8 @@ export function usageReport(g: Goal) {
         failed: t.failed,
         receipt: t.receipt,
         task: attempt?.task,
+        taskId: attempt?.taskId,
+        outcome: attempt?.outcome,
         result: attempt?.status,
         verdict: review?.verdict?.verdict,
         invalid: review?.invalid,

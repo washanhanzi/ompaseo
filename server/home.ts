@@ -100,7 +100,11 @@ export function project(g: Goal) {
       amendments: g.amendments,
       decisions: g.decisions,
     },
-    criteria: { revision: g.criteriaRevision, criteria: g.criteria },
+    criteria: {
+      revision: g.criteriaRevision,
+      criteria: g.criteria,
+      index: g.criterionIndex,
+    },
     evidence: {
       revision: g.evidenceRevision,
       evidence: g.evidence,

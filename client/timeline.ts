@@ -99,7 +99,11 @@ export function readPrompt(original: string): Message | undefined {
             if (typeof item === "string") return item;
             return single
               ? item.summary
-              : item.task + " (" + item.status + "): " + item.summary;
+              : item.task +
+                  " (" +
+                  (item.outcome ?? item.status) +
+                  "): " +
+                  item.summary;
           })
           .join("\n"),
         details: batch.flatMap((item) =>
@@ -194,7 +198,7 @@ export function readReply(
     return {
       role: "worker",
       original,
-      title: "Worker report",
+      title: result.outcome ? "Worker · " + result.outcome : "Worker report",
       body: result.summary,
       details: evidence(result.evidence),
     };

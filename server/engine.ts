@@ -13,6 +13,7 @@ import { dirname, join } from "node:path";
 import { recordUsage } from "./usage.ts";
 import { reduce } from "./reduce.ts";
 import type { Goal, Observation, Turn, Control, Event } from "./model.ts";
+import { normalizeGoal } from "./model.ts";
 
 export interface Adapter {
   createWorkspace(goal: Goal): Promise<{ id: string; cwd: string }>;
@@ -73,7 +74,10 @@ export class Engine {
     this.adapter = adapter;
     this.clock = clock;
     this.changed = changed;
-    for (const g of store.load()) this.goals.set(g.id, g);
+    for (const g of store.load()) {
+      normalizeGoal(g);
+      this.goals.set(g.id, g);
+    }
   }
 
   add(g: Goal) {

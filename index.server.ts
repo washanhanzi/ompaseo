@@ -91,6 +91,10 @@ export default function contribute(server: PluginServerContext) {
             (last ? "Review in progress" : "Awaiting review"),
           evidence: g.evidence.map(
             (e) =>
+              e.id +
+              (e.goalRevision === g.revision
+                ? " · "
+                : " · previous revision · ") +
               e.criterion +
               " · " +
               e.path +

@@ -11,6 +11,7 @@ import {
   type Job,
   type Updates,
   type Verdict,
+  type WorkerOutcome,
 } from "../shared/messages.ts";
 
 export {
@@ -50,10 +51,30 @@ export type Target = {
 };
 export type Attempt = Job & {
   id: string;
+  taskId: string;
+  revision: number;
+  turnIds: string[];
   agent: string;
   status:
     "queued" | "running" | "reported" | "failed" | "cancelled" | "unknown";
   result?: string;
+  outcome?: WorkerOutcome;
+  evidenceIds: string[];
+};
+export type Task = {
+  id: string;
+  task: string;
+  owner: string;
+  revision: number;
+  attempts: string[];
+  status: Attempt["status"] | WorkerOutcome | "verified";
+};
+export type IndexedEvidence = Evidence & {
+  id: string;
+  goalRevision: number;
+  turnId?: string;
+  taskId?: string;
+  attemptId?: string;
 };
 export type Snapshot = {
   key: string;
@@ -61,7 +82,7 @@ export type Snapshot = {
   criteriaRevision: number;
   evidenceRevision: number;
   criteria: string[];
-  evidence: Evidence[];
+  evidence: IndexedEvidence[];
   tree: string;
 };
 export type Review = {
@@ -81,6 +102,7 @@ export type Receipt = {
 };
 export type Turn = {
   id: string;
+  attemptId?: string;
   agent: string;
   role: Role;
   host: string;
@@ -111,10 +133,12 @@ export type Goal = {
   amendments: string[];
   criteriaRevision: number;
   criteria: string[];
+  criterionIndex: { id: string; text: string }[];
   evidenceRevision: number;
-  evidence: Evidence[];
+  evidence: IndexedEvidence[];
   decisions: string[];
   coordinator?: string;
+  tasks: Task[];
   attempts: Attempt[];
   turns: Turn[];
   reviews: Review[];
@@ -141,6 +165,70 @@ export type Goal = {
   permission?: boolean;
   stops: { host: string; agent: string }[];
 };
+
+export function currentEvidence(g: Goal) {
+  const active = new Set(g.criteria);
+  return g.evidence.filter(
+    (e) => e.goalRevision === g.revision && active.has(e.criterion),
+  );
+}
+
+export function indexCriteria(g: Goal) {
+  const known = new Set(g.criterionIndex.map((c) => c.text));
+  for (const text of g.criteria)
+    if (!known.has(text))
+      g.criterionIndex.push({ id: "C" + (g.criterionIndex.length + 1), text });
+}
+
+export function nextTaskId(g: Goal) {
+  let n = g.tasks.length + 1;
+  while (g.tasks.some((t) => t.id === "T" + n)) n++;
+  return "T" + n;
+}
+
+export function registerAttempt(g: Goal, attempt: Attempt) {
+  let task = g.tasks.find((t) => t.id === attempt.taskId);
+  if (!task) {
+    task = {
+      id: attempt.taskId,
+      task: attempt.task,
+      attempts: [],
+      owner: attempt.agent,
+      revision: attempt.revision,
+      status: attempt.status,
+    };
+    g.tasks.push(task);
+  }
+  task.attempts.push(attempt.id);
+  task.revision = attempt.revision;
+  task.owner = attempt.agent;
+  task.status = attempt.outcome ?? attempt.status;
+}
+
+// Upgrade old snapshots in memory. The next durable write saves the indexes.
+export function normalizeGoal(g: Goal) {
+  if (g.tasks) return g;
+  g.tasks = [];
+  g.criterionIndex = [];
+  indexCriteria(g);
+  const turns = new Map(g.turns.map((t) => [t.id, t]));
+  for (const a of g.attempts) {
+    const turn = turns.get(a.id);
+    if (turn) turn.attemptId = a.id;
+    a.taskId = g.tasks.find((t) => t.task === a.task)?.id ?? nextTaskId(g);
+    a.revision = turn?.revision ?? 1;
+    a.turnIds = [a.id];
+    a.evidenceIds = [];
+    registerAttempt(g, a);
+  }
+  // Legacy evidence lacks provenance. Never assume a check was repeated
+  // after an amendment, even when the criterion wording stayed the same.
+  g.evidence.forEach((e, i) => {
+    e.id = "E" + (i + 1);
+    e.goalRevision = 1;
+  });
+  return g;
+}
 
 export function agentTarget(g: Goal, role: Turn["role"]): Target {
   if (role === "coordinator" && !g.workspaceSource)
@@ -171,9 +259,11 @@ export function newGoal(
     amendments: [],
     criteriaRevision: 1,
     criteria: [request],
+    criterionIndex: [{ id: "C1", text: request }],
     evidenceRevision: 0,
     evidence: [],
     decisions: [],
+    tasks: [],
     attempts: [],
     turns: [],
     reviews: [],
