@@ -49,6 +49,8 @@ export const plan = z.object({
   skillInstructions: z.record(text, text).optional(),
   inspect: inspect.optional(),
   answers: z.array(answer).optional(),
+  reviewWhenComplete: z.boolean().optional(),
+  allowScopedRework: z.boolean().optional(),
   jobs: z.array(job).max(8).default([]),
   evidence: z.array(evidence).default([]),
   wake: z
@@ -109,6 +111,9 @@ export function readUpdates(step: string): Updates {
 }
 
 const finding = z.object({
+  // Missing or malformed routing hints still leave a useful manual finding.
+  taskId: taskId.optional().catch(undefined),
+  path: z.string().max(8000).optional().catch(undefined),
   criterion: text,
   evidence: text,
   gap: text,
@@ -146,7 +151,11 @@ export const verdict = z.discriminatedUnion("verdict", [
   }),
 ]);
 export type Verdict = z.infer<typeof verdict>;
-export type Job = z.infer<typeof job>;
+// The daemon attaches verified routing information. The input schema above
+// strips any correction supplied by the planner.
+export type Job = z.infer<typeof job> & {
+  correction?: Extract<Verdict, { verdict: "REWORK" }>["findings"];
+};
 export type Plan = z.infer<typeof plan>;
 export type Inspect = z.infer<typeof inspect>;
 export type Evidence = z.infer<typeof evidence>;

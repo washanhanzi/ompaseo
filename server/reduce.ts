@@ -1,6 +1,7 @@
 import { ask, readUpdates } from "../shared/messages.ts";
 import { expandAssignments } from "./assignments.ts";
 import { selectWorker, answerWorker } from "./sessions.ts";
+import { scopedCorrection, reviewOwners } from "./review.ts";
 import { lookup } from "./lookup.ts";
 import {
   askQuestion,
@@ -148,7 +149,12 @@ function pause(g: Goal, reason: string) {
   g.reason = reason;
 }
 
-function finishReview(g: Goal, output: unknown, now: number) {
+function finishReview(
+  g: Goal,
+  output: unknown,
+  now: number,
+  view: Observation,
+) {
   const review = g.reviews.find((r) => r.id === g.activeReview)!;
   const parsed = verdict.safeParse(output);
   const result = parsed.data;
@@ -194,6 +200,19 @@ function finishReview(g: Goal, output: unknown, now: number) {
       g.status = "RUNNING";
       g.reason = "Independent review requested changes";
       g.correction = review.snapshot;
+      // A plan authorizes at most one automatic correction. Another failed
+      // review requires a new decision even if the worker changed its proof.
+      const job = g.allowScopedRework && scopedCorrection(g, result);
+      g.allowScopedRework = false;
+      if (job) {
+        const retry = dispatchJob(g, job, view);
+        if (retry) {
+          review.automaticAttemptId = retry.id;
+          g.reviewWhenComplete = true;
+          return;
+        }
+      }
+      g.reviewWhenComplete = false;
       g.pending.push(
         "Address these specific gaps, preserve valid work and rerun affected checks. " +
           JSON.stringify(result.findings),
@@ -302,6 +321,15 @@ function collect(g: Goal, t: Turn, view: Observation, now: number) {
     index(g, data.evidence, t);
     if (data.wake)
       g.wake = { reason: data.wake.reason, at: now + data.wake.seconds * 1000 };
+    if (
+      data.jobs.length ||
+      data.ready ||
+      data.reviewWhenComplete !== undefined ||
+      data.allowScopedRework !== undefined
+    ) {
+      g.reviewWhenComplete = data.reviewWhenComplete ?? false;
+      g.allowScopedRework = data.allowScopedRework ?? false;
+    }
     g.ready = data.ready;
     for (const job of expanded.jobs) dispatchJob(g, job, view);
   }
@@ -338,6 +366,7 @@ function dispatchJob(g: Goal, job: Job, view: Observation) {
   };
   g.attempts.push(attempt);
   registerAttempt(g, attempt);
+  return attempt;
 }
 
 function deliverAnswers(g: Goal, view: Observation) {
@@ -513,7 +542,12 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
       invalidate(g, "Work changed during review");
     } else if (turn.phase === "ended") {
       const observed = view.agents[turn.id];
-      finishReview(g, observed?.failed ? undefined : observed?.output, now);
+      finishReview(
+        g,
+        observed?.failed ? undefined : observed?.output,
+        now,
+        view,
+      );
       if (g.status !== "RUNNING") return [];
     } else {
       g.status = "VERIFYING";
@@ -557,6 +591,26 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
         (!item.outcome || item.outcome === "completed") &&
         (!item.goalRevision || item.goalRevision === g.revision),
     );
+  if (
+    g.reviewWhenComplete &&
+    !busy &&
+    !sent.length &&
+    !g.wake &&
+    g.pending.length &&
+    g.pending.every(
+      (item) =>
+        typeof item !== "string" &&
+        item.goalRevision === g.revision &&
+        item.outcome === "completed",
+    ) &&
+    g.tasks.every(
+      (task) => task.revision !== g.revision || task.status === "completed",
+    )
+  ) {
+    g.pending = [];
+    g.ready = true;
+    g.reviewWhenComplete = false;
+  }
   if (!busy && g.pending.length && !batching) {
     g.status = "RUNNING";
     g.reason = "Resuming coordinator";
@@ -622,7 +676,8 @@ function reconcile(g: Goal, view: Observation, now: number): Effect[] {
     } else g.stalls = 0;
   }
   const { criteria, ...identity } = frozen;
-  const turn = queue(g, "verifier", JSON.stringify(identity));
+  const owners = g.allowScopedRework ? reviewOwners(g) : undefined;
+  const turn = queue(g, "verifier", JSON.stringify({ ...identity, owners }));
   g.reviews.push({ id: turn.id, snapshot: frozen });
   g.status = "VERIFYING";
   g.reason = "Independent review";
@@ -709,6 +764,7 @@ export function reduce(
         if (event.type === "answer" && g.status !== "BLOCKED") break;
         cancelQuestions(g, "Goal revised");
         invalidate(g, "Goal revised");
+        g.allowScopedRework = g.reviewWhenComplete = false;
         g.revision++;
         g.amendments.push(event.text);
         if (event.type === "answer") g.pending.push(g.reason);

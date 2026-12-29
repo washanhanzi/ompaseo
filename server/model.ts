@@ -106,6 +106,7 @@ export type Review = {
   snapshot: Snapshot;
   verdict?: Verdict;
   invalid?: string;
+  automaticAttemptId?: string;
 };
 export type Receipt = {
   providerTurnId?: string;
@@ -177,6 +178,8 @@ export type Goal = {
   wake?: { reason: string; at: number };
   quietSince?: number;
   ready?: boolean;
+  reviewWhenComplete?: boolean;
+  allowScopedRework?: boolean;
   pending: Updates;
   reason: string;
   active: string[];
