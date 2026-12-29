@@ -1,6 +1,6 @@
 import type { Goal, Job, Observation, PlannedJob, Task } from "./model.ts";
 
-function occupied(task: Task) {
+export function occupied(task: Task) {
   return ["queued", "running", "waiting", "unknown"].includes(task.status);
 }
 
